@@ -1,21 +1,62 @@
 # Wärmebild-Studio
 
-Desktop-Programm für Windows, das mit USB-Wärmebildkameras mit 256 × 192 Pixeln
-arbeitet. Es zeigt das Live-Bild, misst Temperaturen, zeichnet sie auf und wertet gespeicherte
-Aufnahmen später neu aus. Die Oberfläche ist auf Deutsch.
+**Messen, aufzeichnen und auswerten mit einer USB-Wärmebildkamera.**
+Wärmebild-Studio ist ein Desktop-Programm für Windows, das kleine USB-Wärmebildkameras
+(256 × 192 Pixel) in ein vollwertiges Messwerkzeug verwandelt: Live-Bild mit beliebig vielen
+Messpunkten, -linien und -bereichen, Alarmgrenzen, Temperaturverlauf, Foto-, Intervall- und
+Videoaufnahme, Rohdaten für die spätere Neuberechnung, Netzwerk-Stream mit Fernsteuerung und
+Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 
-![Wärmebild-Studio](docs/screenshot.png)
+![Wärmebild-Studio – Live-Bild mit Messwerkzeugen, Farbskala, Messwerten und Temperaturverlauf](docs/images/hauptfenster.png)
 
 > Unabhängiges Projekt, nicht von einem Kamerahersteller.
-> Ohne angeschlossene Kamera startet das Programm mit einer Demo-Szene.
+> Ohne angeschlossene Kamera startet das Programm mit einer Demo-Szene – alle Funktionen lassen
+> sich so ohne Hardware ausprobieren.
+
+---
+
+## Inhalt
+
+- [Auf einen Blick](#auf-einen-blick)
+- [Screenshots](#screenshots)
+- [Funktionen im Detail](#funktionen)
+- [Anwendungsbeispiele](#anwendungsbeispiele)
+- [Herunterladen](#herunterladen) · [Kamera](#kamera) · [Selbst bauen](#selbst-bauen)
+- [Dateiformate](#dateiformate) · [Aufbau des Quellcodes](#aufbau-des-quellcodes)
+- [Dokumentation und SBOM](#dokumentation) · [Datenschutz](#datenschutz) · [Lizenz](#lizenz)
+
+---
+
+## Auf einen Blick
+
+| | |
+|---|---|
+| **Kameras** | USB-Wärmebildkameras (UVC) mit 256 × 192 Pixeln, Bild aus Wärme- und Temperaturhälfte |
+| **Messen** | Punkte, Linien, Rechteck-, Kreis- und Polygonbereiche, je mit Alarmgrenzen |
+| **Korrektur** | Emissionsgrad (Materialliste mit 25 Einträgen), reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset |
+| **Aufnehmen** | Foto (PNG), Intervall-Fotos, Video (AVI/MJPEG), Rohdaten (`.tcraw`), CSV |
+| **Auswerten** | Aufnahmen und Serien öffnen und mit neuen Einstellungen neu berechnen |
+| **Schnittstellen** | Webserver mit MJPEG-Stream, JSON und Fernsteuerung · CAN-Bus (PEAK PCAN-USB) mit DBC-Export |
+| **Einheiten** | °C, °F, K |
+| **Plattform** | Windows 10/11, eine `.exe` ohne Installation |
+| **Technik** | Rust 2021, egui/eframe 0.37, nokhwa (Windows-Kamera), rusb/libusb (USB direkt) |
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Live-Bild einer echten Kamera](docs/images/live-kamera.png) | ![Messbereiche](docs/images/messbereiche.png) |
+| **Live-Bild einer echten Kamera** – heißester und kältester Punkt sowie die Bildmitte werden automatisch markiert, Messpunkte und -bereiche zeigen ihre Werte direkt im Bild. | **Messbereiche als Rechteck, Kreis oder Polygon** – Auswahl über langen Klick oder Rechtsklick auf das Bereichs-Symbol. Rechts die Liste aller Messwerkzeuge mit Alarmgrenzen. |
+| ![CAN-Bus](docs/images/can-bus.png) | ![Demo-Szene](docs/images/hauptfenster.png) |
+| **CAN-Bus-Ausgabe** – Kanal, Baudrate, Basis-ID, ID-Format und Zykluszeit; die Belegung der Botschaften wird angezeigt und als DBC-Datei exportiert. | **Demo-Szene** ohne Kamera: Heizkörper, heiße Tasse und kalte Dose zum Ausprobieren aller Funktionen. |
 
 ## Funktionen
 
 **Live-Bild**
-- 8 Farbpaletten, automatischer oder fester Temperaturbereich, Isotherme
+- 8 Farbpaletten (Eisen, Regenbogen, Weiß = heiß, Schwarz = heiß, Lava, Arktis, Hoher Kontrast, Medizin), automatischer oder fester Temperaturbereich, Isotherme
 - heißester und kältester Punkt sowie die Bildmitte werden automatisch markiert
 - Drehen, Spiegeln, Rauschfilter
-- Emissionsgrad (mit Material-Liste), reflektierte Temperatur, Lufttemperatur, Entfernung,
+- Emissionsgrad mit Material-Liste (von Haut 0,98 über Holz, Beton, Kreidespray bis Aluminium poliert 0,05), reflektierte Temperatur, Lufttemperatur, Entfernung,
   Luftfeuchte und Offset
 
 **Messen**
@@ -60,7 +101,18 @@ Aufnahmen später neu aus. Die Oberfläche ist auf Deutsch.
 - Emissionswerte, Palette und Messwerkzeuge nachträglich ändern, die Temperaturen
   werden neu berechnet
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
-- Histogramm und Bereichsanalyse
+- Histogramm und Bereichsanalyse (Maximum, Minimum, Mittelwert, Median, Streuung, Spannweite,
+  Anteil über einer Schwelle)
+
+## Anwendungsbeispiele
+
+| Aufgabe | So geht's |
+|---|---|
+| **Heizung / Gebäude prüfen** | Emissionsgrad „Putz“ oder „Ziegel“ wählen, Isotherme auf die kritische Temperatur setzen, Foto mit Farbskala speichern. |
+| **Elektronik überwachen** | Messbereich über das Bauteil legen, obere Alarmgrenze setzen, Protokoll starten – der Verlauf läuft als CSV mit. |
+| **Aufwärmverhalten aufzeichnen** | Intervall-Fotos (z. B. alle 5 s) plus Rohdaten; später die Serie öffnen und den Verlauf jedes Punktes auswerten. |
+| **Prüfstand / Fahrzeug** | CAN-Ausgabe einschalten, DBC exportieren und im Messsystem einbinden – Temperaturen laufen synchron mit den übrigen Kanälen. |
+| **Fernbeobachtung** | Netzwerk-Stream einschalten und im Browser oder in OBS/VLC ansehen; über `/steuerung` mit Passwort fernbedienen. |
 
 ## Dokumentation
 
@@ -106,6 +158,25 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 - **`.tcraw`**: Kopf mit `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert;
   danach je Bild die Zeit in ms (f64) und die Rohwerte (u16, Kelvin × 64)
 - **Temperatur-Tabelle `.csv`**: eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen
+
+## Aufbau des Quellcodes
+
+```
+src/
+├── main.rs       Programmstart, Kommandozeile (--screenshot)
+├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
+├── camera.rs     Kamera über den Windows-Kameratreiber (UVC) und Demo-Quelle
+├── usbcam.rs     Kamera direkt per USB (libusbK/WinUSB)
+├── thermal.rs    Rohwerte → Temperatur, Emissionskorrektur, Paletten, Materialliste
+├── overlay.rs    Beschriftung der Bilder (Messwerte, Farbskala, Zeit)
+├── chart.rs      Temperaturverlauf
+├── record.rs     Foto, Video (AVI/MJPEG), Rohdaten, CSV, Protokoll
+├── stream.rs     Webserver: Live-Seite, MJPEG, JSON, Fernsteuerung
+├── control.html  Fernsteuerungs-Seite
+├── can.rs        CAN-Ausgabe über PCAN-Basic, DBC-Export
+└── sim.rs        Demo-Szene
+examples/usbprobe.rs  USB-Diagnose
+```
 
 ## Datenschutz
 
