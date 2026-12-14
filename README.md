@@ -1,12 +1,12 @@
 # Wärmebild-Studio
 
-Desktop-Programm für Windows, das mit USB-Wärmebildkameras der TC001-Klasse (256 × 192 Pixel)
+Desktop-Programm für Windows, das mit USB-Wärmebildkameras mit 256 × 192 Pixeln
 arbeitet. Es zeigt das Live-Bild, misst Temperaturen, zeichnet sie auf und wertet gespeicherte
 Aufnahmen später neu aus. Die Oberfläche ist auf Deutsch.
 
 ![Wärmebild-Studio](docs/screenshot.png)
 
-> Unabhängiges Projekt, nicht von TOPDON oder einem anderen Kamerahersteller.
+> Unabhängiges Projekt, nicht von einem Kamerahersteller.
 > Ohne angeschlossene Kamera startet das Programm mit einer Demo-Szene.
 
 ## Funktionen
@@ -62,6 +62,14 @@ Aufnahmen später neu aus. Die Oberfläche ist auf Deutsch.
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
 - Histogramm und Bereichsanalyse
 
+## Dokumentation
+
+| Dokument | Inhalt |
+|---|---|
+| [docs/HANDBUCH.md](docs/HANDBUCH.md) | Bedienungsanleitung mit allen Funktionen |
+| [docs/SBOM.md](docs/SBOM.md) | Software-Stückliste (Bibliotheken und Lizenzen) |
+| [sbom.cdx.json](sbom.cdx.json) | SBOM maschinenlesbar (CycloneDX 1.5) |
+
 ## Herunterladen
 
 Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne Installation:
@@ -71,7 +79,7 @@ herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 ## Kamera
 
 Unterstützt werden Kameras, die sich als USB-Videogerät (UVC) melden und ein Bild aus
-Wärmebild- und Temperaturhälfte liefern (256 × 384), z. B. die TOPDON TC001. Das Programm
+Wärmebild- und Temperaturhälfte liefern (256 × 384). Das Programm
 findet sie über den Windows-Kameratreiber oder direkt per USB (für Geräte mit
 libusbK/WinUSB-Treiber).
 
