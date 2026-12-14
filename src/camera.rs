@@ -1,6 +1,6 @@
 //! Frame sources: the USB thermal camera (via Windows Media Foundation) and the demo scene.
 //!
-//! TC001-class cameras show up as a normal USB webcam. In 256x384 YUYV mode the upper half
+//! These thermal cameras show up as a normal USB webcam. In 256x384 YUYV mode the upper half
 //! of each frame is a picture and the lower half holds the raw temperatures as 16-bit
 //! little-endian values (Kelvin * 64). This is public community knowledge about the device.
 

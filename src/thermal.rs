@@ -2,7 +2,7 @@
 
 use eframe::egui::Color32;
 
-/// Sensor size of TC001-class cameras (thermal part of the 256x384 USB frame).
+/// Sensor size of the supported cameras (thermal part of the 256x384 USB frame).
 pub const SENSOR_W: usize = 256;
 pub const SENSOR_H: usize = 192;
 
