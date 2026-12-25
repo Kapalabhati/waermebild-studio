@@ -38,8 +38,8 @@ Legende: ✅ erledigt · 🟡 teilweise · ⬜ offen
 | S16 | ✅ | Emissionsgrad je Messwerkzeug | Eigene Umrechnungstabelle je Emissionsgrad (`LutCache`), „eigenes ε“ in der Werkzeugkarte | Test: gleicher Wert wie das ganze Bild mit diesem Emissionsgrad | mittel |
 | S17 | ✅ | Isotherme mit Bereich, Eingaben in der gewählten Einheit | `IsoMode` über/unter/zwischen; Eingabefelder rechnen über `TempUnit` um | Tests der Umrechnung in beide Richtungen und der gefärbten Pixel | klein |
 | S22 | ✅ | Aufnahme als Video oder Bilder ausgeben | `app/export.rs`: jedes Bild der geöffneten Aufnahme mit den jetzigen Einstellungen, Uhrzeit der Aufnahme im Bild | Test: Bildzahl und Geschwindigkeit im Video, Abbruch hinterlässt lesbare Dateien | mittel |
-| S23 | ⬜ | Differenzen auf eigener Achse | Kurven in K im Verlauf rechts mit eigener Skala | Kleine Differenzen neben hohen Temperaturen ablesbar | klein |
-| S24 | ⬜ | Alarmgrenze wählbar auf Max, Mittel oder Min | Bisher zählt bei Bereichen immer das Maximum, auch für „Alarm <“ | Test je Kennwert | klein |
+| S23 | ✅ | Differenzen auf eigener Achse | `chart.rs`: Kurven in K (bei °F in °F) mit eigener Skala am rechten Rand, ebenso im Messbericht; ohne Differenz-Kurve keine rechte Skala | Tests: kleine Differenzen neben hohen Temperaturen nutzen die Höhe, die Temperaturskala ändert sich nicht | klein |
+| S24 | ✅ | Alarmgrenze wählbar auf Max, Mittel oder Min | Auswahl „zählt:“ je Werkzeug und Grenze, Vorgabe Maximum; auch in Protokoll, Bericht, Webseite, Fernsteuerung, Begleitdatei und Vorlagen | Tests je Kennwert und Grenze, beide Grenzen zugleich, alte Dateien, unveränderte Vorgabe | klein |
 
 ## Phase D – braucht Geräte, Messungen oder eine Entscheidung
 

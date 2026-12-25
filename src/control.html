@@ -341,7 +341,9 @@ function renderTools(d) {
         '<div class="top"><input type="text" data-f="name" maxlength="12"><span class="muted kind"></span><span class="val"></span><button data-del title="Löschen">🗑</button></div>' +
         '<div class="sub"></div>' + metrics +
         '<div class="row"><label><input type="checkbox" data-f="verlauf"> im Verlauf</label></div>' +
-        '<div class="row"><label><input type="checkbox" data-f="hi_an"> Alarm über</label><input type="number" step="0.5" data-f="hi"> <label><input type="checkbox" data-f="lo_an"> unter</label><input type="number" step="0.5" data-f="lo"></div>';
+        [["hi", "über"], ["lo", "unter"]].map(([k, n]) => '<div class="row"><label><input type="checkbox" data-f="' + k + '_an"> Alarm ' + (metrics ? "" : n) + '</label>' +
+          (metrics ? '<select data-f="' + k + '_wert"><option value="max">Max</option><option value="mittel">Mittel</option><option value="min">Min</option></select> ' + n + ' ' : '') +
+          '<input type="number" step="0.5" data-f="' + k + '"></div>').join("");
       c.querySelectorAll("[data-f]").forEach(el => el.addEventListener("change", () => {
         cmd({ aktion: "werkzeug", id: t.id, feld: el.dataset.f, wert: el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value });
       }));
@@ -352,7 +354,7 @@ function renderTools(d) {
     c.querySelector(".kind").textContent = t.art;
     const val = c.querySelector(".val"); val.textContent = t.wert; val.classList.toggle("alarm", t.alarm);
     c.querySelector(".sub").textContent = t.details;
-    const f = { name: t.name, verlauf: t.verlauf, hi_an: t.hi_an, hi: t.hi, lo_an: t.lo_an, lo: t.lo, metrik0: t.metriken[0], metrik1: t.metriken[1], metrik2: t.metriken[2] };
+    const f = { name: t.name, verlauf: t.verlauf, hi_an: t.hi_an, hi: t.hi, hi_wert: t.hi_wert, lo_an: t.lo_an, lo: t.lo, lo_wert: t.lo_wert, metrik0: t.metriken[0], metrik1: t.metriken[1], metrik2: t.metriken[2] };
     c.querySelectorAll("[data-f]").forEach(el => put(el, f[el.dataset.f]));
   });
 }

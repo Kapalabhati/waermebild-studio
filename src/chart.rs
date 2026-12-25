@@ -21,6 +21,10 @@ impl Series {
     pub fn shown(&self) -> bool {
         self.visible && !self.gone
     }
+    /// Drawn with the scale at the right.
+    pub fn at_right(&self) -> bool {
+        self.shown() && self.diff
+    }
     /// Value in the display unit.
     pub fn conv(&self, unit: TempUnit, v: f32) -> f32 {
         if self.diff {
@@ -126,6 +130,19 @@ pub fn nice_step(range: f64, target: f64) -> f64 {
     f * mag
 }
 
+/// Values with a label on an axis, and their texts; differences carry their sign.
+pub fn ticks(range: (f64, f64), target: f64, signed: bool) -> Vec<(f64, String)> {
+    let step = nice_step(range.1 - range.0, target);
+    let decimals = if step < 0.1 { 2 } else { (step < 1.0) as usize };
+    let (a, b) = ((range.0 / step).ceil() as i64, (range.1 / step).floor() as i64);
+    (a..=b)
+        .map(|k| {
+            let v = k as f64 * step; // whole multiples: zero is exactly zero
+            (v, format!("{}{}", if signed && k > 0 { "+" } else { "" }, fmt_num(v as f32, decimals)))
+        })
+        .collect()
+}
+
 pub fn fmt_time(secs: f64, span: f64) -> String {
     let s = secs.max(0.0);
     let h = (s / 3600.0).floor();
@@ -147,11 +164,20 @@ fn span_index(times: &[f64], from: f64, to: f64) -> (usize, usize) {
     (a, b.max(a))
 }
 
-/// Lowest and highest visible value in the display unit, with some room.
+/// Lowest and highest visible temperature in the display unit, with some room.
 pub fn value_range(hist: &History, from: f64, to: f64, unit: TempUnit) -> Option<(f64, f64)> {
+    axis_range(hist, from, to, unit, false)
+}
+
+/// The same for the temperature differences, which have a scale of their own at the right.
+pub fn diff_range(hist: &History, from: f64, to: f64, unit: TempUnit) -> Option<(f64, f64)> {
+    axis_range(hist, from, to, unit, true)
+}
+
+fn axis_range(hist: &History, from: f64, to: f64, unit: TempUnit, diff: bool) -> Option<(f64, f64)> {
     let (a, b) = (hist.times.partition_point(|t| *t < from), hist.times.partition_point(|t| *t <= to));
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for s in hist.series.iter().filter(|s| s.shown()) {
+    for s in hist.series.iter().filter(|s| s.shown() && s.diff == diff) {
         for v in s.values.iter().take(b).skip(a).filter(|v| v.is_finite()) {
             let u = s.conv(unit, *v);
             lo = lo.min(u);
@@ -237,31 +263,45 @@ pub fn draw_chart(
     let (resp, painter) = ui.allocate_painter(Vec2::new(size.x, size.y.max(80.0)), Sense::click_and_drag());
     let full = resp.rect;
     painter.rect_filled(full, 4.0, Color32::from_rgb(18, 20, 26));
-    let plot = Rect::from_min_max(full.min + Vec2::new(52.0, 8.0), full.max - Vec2::new(12.0, 22.0));
+    let right_scale = hist.series.iter().any(|s| s.at_right());
+    let plot = Rect::from_min_max(full.min + Vec2::new(52.0, 8.0), full.max - Vec2::new(if right_scale { 48.0 } else { 12.0 }, 22.0));
     if plot.width() < 40.0 || plot.height() < 20.0 {
         return action;
     }
     let (t_min, t_max) = range;
-    let (y0, y1) = value_range(hist, t_min, t_max, unit).unwrap_or((unit.from_c(15.0) as f64, unit.from_c(35.0) as f64));
-    let to_screen = |t: f64, v: f64| -> Pos2 {
-        Pos2::new(
-            plot.left() + ((t - t_min) / (t_max - t_min).max(1e-6)) as f32 * plot.width(),
-            plot.bottom() - ((v - y0) / (y1 - y0).max(1e-6)) as f32 * plot.height(),
-        )
-    };
+    let diffs = diff_range(hist, t_min, t_max, unit);
+    let temps = value_range(hist, t_min, t_max, unit);
+    let only_diffs = temps.is_none() && diffs.is_some();
+    let temps = temps.unwrap_or((unit.from_c(15.0) as f64, unit.from_c(35.0) as f64));
+    let x_at = |t: f64| plot.left() + ((t - t_min) / (t_max - t_min).max(1e-6)) as f32 * plot.width();
+    let y_at = |v: f64, r: (f64, f64)| plot.bottom() - ((v - r.0) / (r.1 - r.0).max(1e-6)) as f32 * plot.height();
+    let scale_of = |s: &Series| diffs.filter(|_| s.diff).unwrap_or(temps);
     let grid = Stroke::new(1.0, Color32::from_rgb(40, 44, 54));
     let label_c = Color32::from_rgb(150, 155, 170);
     let font = FontId::proportional(11.0);
     // horizontal grid
-    let ys = nice_step(y1 - y0, (plot.height() / 32.0).max(2.0) as f64);
-    let mut y = (y0 / ys).ceil() * ys;
-    while y <= y1 {
-        let p = to_screen(t_min, y);
-        painter.line_segment([Pos2::new(plot.left(), p.y), Pos2::new(plot.right(), p.y)], grid);
-        painter.text(Pos2::new(plot.left() - 6.0, p.y), Align2::RIGHT_CENTER, fmt_num(y as f32, if ys < 1.0 { 1 } else { 0 }), font.clone(), label_c);
-        y += ys;
+    let count = (plot.height() / 32.0).max(2.0) as f64;
+    let line = |y: f32| painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], grid);
+    if !only_diffs {
+        for (v, text) in ticks(temps, count, false) {
+            let y = y_at(v, temps);
+            line(y);
+            painter.text(Pos2::new(plot.left() - 6.0, y), Align2::RIGHT_CENTER, text, font.clone(), label_c);
+        }
+        painter.text(Pos2::new(full.left() + 4.0, full.top() + 2.0), Align2::LEFT_TOP, unit.label(), font.clone(), label_c);
     }
-    painter.text(Pos2::new(full.left() + 4.0, full.top() + 2.0), Align2::LEFT_TOP, unit.label(), font.clone(), label_c);
+    // differences: own scale at the right
+    if let Some(r) = diffs {
+        for (v, text) in ticks(r, count, true) {
+            let y = y_at(v, r);
+            if only_diffs {
+                line(y);
+            }
+            painter.line_segment([Pos2::new(plot.right(), y), Pos2::new(plot.right() + 4.0, y)], Stroke::new(1.0, label_c));
+            painter.text(Pos2::new(plot.right() + 7.0, y), Align2::LEFT_CENTER, text, font.clone(), label_c);
+        }
+        painter.text(Pos2::new(full.right() - 4.0, full.bottom() - 4.0), Align2::RIGHT_BOTTOM, format!("ΔT {}", unit.diff_label()), font.clone(), label_c);
+    }
     // vertical grid (time)
     let span = t_max - t_min;
     let xs = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0]
@@ -270,10 +310,10 @@ pub fn draw_chart(
         .unwrap_or_else(|| (span / 8.0 / 14400.0).ceil().max(1.0) * 14400.0); // days or years: still few lines
     let mut tx = (t_min / xs).ceil() * xs;
     while tx <= t_max {
-        let p = to_screen(tx, y0);
-        painter.line_segment([Pos2::new(p.x, plot.top()), Pos2::new(p.x, plot.bottom())], grid);
+        let x = x_at(tx);
+        painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], grid);
         if tx >= start_label - 1e-6 {
-            painter.text(Pos2::new(p.x, plot.bottom() + 4.0), Align2::CENTER_TOP, fmt_time(tx - start_label, span), font.clone(), label_c);
+            painter.text(Pos2::new(x, plot.bottom() + 4.0), Align2::CENTER_TOP, fmt_time(tx - start_label, span), font.clone(), label_c);
         }
         tx += xs;
     }
@@ -282,10 +322,11 @@ pub fn draw_chart(
     let clip = painter.with_clip_rect(plot);
     for s in hist.series.iter().filter(|s| s.shown()) {
         let mut pts: Vec<Pos2> = Vec::new();
+        let scale = scale_of(s);
         for i in visible_points(&hist.times, &s.values, t_min, t_max, plot.width() as usize) {
             let v = s.values[i];
             if v.is_finite() {
-                pts.push(to_screen(hist.times[i], s.conv(unit, v) as f64));
+                pts.push(Pos2::new(x_at(hist.times[i]), y_at(s.conv(unit, v) as f64, scale)));
             } else if pts.len() > 1 {
                 clip.line(std::mem::take(&mut pts), Stroke::new(1.6, s.color));
             } else {
@@ -298,7 +339,7 @@ pub fn draw_chart(
     }
     // marker of the picture shown
     if let Some(c) = cursor {
-        let x = to_screen(c, y0).x;
+        let x = x_at(c);
         if x >= plot.left() - 1.0 && x <= plot.right() + 1.0 {
             painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(2.0, Color32::from_rgb(255, 138, 31)));
         }
@@ -325,13 +366,13 @@ pub fn draw_chart(
             let t = t_min + ((pos.x - plot.left()) / plot.width()) as f64 * (t_max - t_min);
             let idx = hist.times.partition_point(|x| *x < t).min(hist.times.len() - 1);
             let tt = hist.times[idx];
-            let px = to_screen(tt, y0).x;
+            let px = x_at(tt);
             painter.line_segment([Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())], Stroke::new(1.0, Color32::from_white_alpha(90)));
             let mut lines = vec![format!("t = {}", fmt_time(tt - start_label, 1000.0))];
             for s in hist.series.iter().filter(|s| s.shown()) {
                 if let Some(v) = s.values.get(idx) {
                     if v.is_finite() {
-                        clip.circle_filled(to_screen(tt, s.conv(unit, *v) as f64), 3.0, s.color);
+                        clip.circle_filled(Pos2::new(px, y_at(s.conv(unit, *v) as f64, scale_of(s))), 3.0, s.color);
                         lines.push(format!("{}: {} {}", s.name, fmt_num(s.conv(unit, *v), 1), s.unit(unit)));
                     }
                 }
@@ -439,5 +480,82 @@ mod tests {
         let (_, hi) = value_range(&h, 0.0, 99.0, TempUnit::Celsius).unwrap();
         assert!(hi > 500.0);
         assert!(value_range(&h, 200.0, 300.0, TempUnit::Celsius).is_none());
+    }
+
+    #[test]
+    fn differences_have_their_own_scale() {
+        let mut h = History::new();
+        h.ensure(1, "P1", Color32::WHITE, false);
+        for i in 0..100 {
+            h.push(i as f64, &[(1, 400.0 + i as f32)]);
+        }
+        let all = |h: &History, u| (value_range(h, 0.0, 99.0, u), diff_range(h, 0.0, 99.0, u));
+        let before = all(&h, TempUnit::Celsius);
+        assert!(before.1.is_none());
+        h.ensure(2, "D1", Color32::RED, true);
+        for (i, v) in h.series[1].values.iter_mut().enumerate() {
+            *v = -1.0 + i as f32 * 0.02;
+        }
+        // the small difference neither changes the temperatures nor is flattened by them
+        let (t, d) = all(&h, TempUnit::Celsius);
+        assert_eq!(t, before.0);
+        let (lo, hi) = d.unwrap();
+        assert!((-1.6..=-1.4).contains(&lo) && (1.4..=1.6).contains(&hi), "{lo} {hi}");
+        // °F: differences without the shift by 32
+        let (lo, hi) = diff_range(&h, 0.0, 99.0, TempUnit::Fahrenheit).unwrap();
+        assert!((lo + 2.3).abs() < 0.01 && (hi - 2.264).abs() < 0.01, "{lo} {hi}");
+        h.series[1].visible = false;
+        assert!(all(&h, TempUnit::Celsius).1.is_none() && !h.series[1].at_right());
+    }
+
+    #[test]
+    fn axis_labels_are_distinct_and_have_a_plain_zero() {
+        let text = |r, n, s| ticks(r, n, s).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(text((-12.0, 11.0), 4.0, true), ["-10", "-5", "0", "+5", "+10"]);
+        assert_eq!(text((-0.5, 0.5), 5.0, true), ["-0,4", "-0,2", "0,0", "+0,2", "+0,4"]);
+        assert_eq!(text((15.0, 35.0), 4.0, false), ["15", "20", "25", "30", "35"]);
+        let fine = text((20.0, 21.0), 15.0, false);
+        assert!(fine.windows(2).all(|w| w[0] != w[1]), "{fine:?}");
+    }
+
+    /// Text and curves of the drawn chart, without and with a difference.
+    #[test]
+    fn right_scale_only_with_a_difference() {
+        let draw = |h: &History| {
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 300.0));
+            let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_chart(ui, h, (0.0, 50.0), false, TempUnit::Celsius, 0.0, None);
+                });
+            });
+            let mut texts = Vec::new();
+            let mut curves = Vec::new();
+            for s in out.shapes {
+                match s.shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Path(p) if p.points.len() == 51 => curves.push(p.points),
+                    _ => {}
+                }
+            }
+            (texts, curves)
+        };
+        let mut h = History::new();
+        h.ensure(1, "P1", Color32::WHITE, false);
+        for i in 0..=50 {
+            h.push(i as f64, &[(1, 100.0 + i as f32)]);
+        }
+        let (texts, plain) = draw(&h);
+        assert!(!texts.iter().any(|t| t.contains("ΔT") || t.starts_with('+')), "{texts:?}");
+        h.ensure(2, "D1", Color32::RED, true);
+        h.series[1].values = (0..=50).map(|i| i as f32 / 50.0).collect();
+        let (texts, both) = draw(&h);
+        assert!(texts.contains(&"ΔT K".to_string()) && texts.contains(&"+1,0".to_string()), "{texts:?}");
+        assert_eq!((plain.len(), both.len()), (1, 2));
+        // same height of the temperatures, only a little narrower
+        assert!(plain[0].iter().zip(&both[0]).all(|(a, b)| (a.y - b.y).abs() < 0.01 && a.x >= b.x));
+        // one kelvin fills a good part of the height
+        let y: Vec<f32> = both[1].iter().map(|p| p.y).collect();
+        assert!(y[0] - y[50] > 80.0, "{} {}", y[0], y[50]);
     }
 }

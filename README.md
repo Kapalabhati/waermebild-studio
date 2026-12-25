@@ -68,9 +68,9 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 - bei Bereichen und Linien Max, Mittel und Min einzeln oder gleichzeitig anzeigen
 - Differenz ΔT zwischen zwei Messwerkzeugen, eigener Emissionsgrad je Werkzeug
 - Größe an Griffen ändern, rückgängig machen, Messvorlagen speichern
-- Alarme mit Ton, Foto und Protokoll (Beginn, Dauer, Spitzenwert)
+- Alarme mit Ton, Foto und Protokoll (Beginn, Dauer, Spitzenwert); bei Bereichen und Linien auf Max, Mittel oder Min
 - Temperaturverlauf als Kurve, Export als CSV (Datum/Uhrzeit auf die Millisekunde und
-  vergangene Millisekunden), mit dem Mausrad vergrößern
+  vergangene Millisekunden), mit dem Mausrad vergrößern; Differenzen mit eigener Skala rechts
 
 **Aufnehmen**
 - Foto, Intervall-Fotos, Video (AVI/MJPEG)

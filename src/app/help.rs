@@ -20,9 +20,9 @@ const KEYS: &[(&str, &str)] = &[
 
 const TOPICS: &[(&str, &str)] = &[
     ("Messen", "Links ein Werkzeug wählen und ins Bild klicken oder ziehen. Rechts stehen die Werte. Ein angeklicktes Werkzeug lässt sich verschieben und an den weißen Griffen in der Größe ändern, ein Rechtsklick löscht es."),
-    ("Differenz ΔT", "Unter „Messwerte“ zwei Werkzeuge wählen: Das Programm zeigt den Unterschied ihrer Hauptwerte, auch im Verlauf und mit Alarmgrenzen."),
+    ("Differenz ΔT", "Unter „Messwerte“ zwei Werkzeuge wählen: Das Programm zeigt den Unterschied ihrer Hauptwerte, auch im Verlauf (Skala rechts) und mit Alarmgrenzen."),
     ("Emissionsgrad", "Blanke Metalle strahlen wenig und erscheinen sonst viel zu kalt. Den Wert stellen Sie unter „Emission“ für das ganze Bild ein; für ein anderes Material im selben Bild unter „eigener Emissionsgrad“ am Werkzeug."),
-    ("Alarme", "Am Werkzeug eine Grenze einschalten, unter „Alarme“ Ton, Foto und Protokoll wählen. Alarme laufen auch hinter einem Standbild weiter."),
+    ("Alarme", "Am Werkzeug eine Grenze einschalten; bei Bereichen und Linien daneben wählen, ob Max, Mittel oder Min zählt. Unter „Alarme“ Ton, Foto und Protokoll wählen. Alarme laufen auch hinter einem Standbild weiter."),
     ("Verlauf", "Mausrad vergrößert die Zeitachse an der Mausposition, Ziehen verschiebt sie, Doppelklick zeigt wieder alles. Bei geöffneten Aufnahmen springt ein Klick zu diesem Bild."),
     ("Bericht, Vergleich, Vorlagen", "Unter „Auswertung“ gibt es den druckbaren Messbericht und den Vergleich mit einer anderen Aufnahme. Unter „Messwerte“ speichern Sie Messwerkzeuge und Emissionswerte als Vorlage."),
     ("Aufnehmen", "Rohdaten (.tcraw) sind die beste Wahl: Sie lassen sich später mit anderen Werkzeugen und Emissionswerten auswerten. Videos und Fotos sind nur Bilder."),

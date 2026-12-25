@@ -86,7 +86,7 @@ enum ToolMode {
     Line,
 }
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Clone, Copy, Debug)]
 enum Metric {
     Max,
     Avg,
@@ -110,6 +110,27 @@ impl Metric {
             Metric::Avg => "Mittel",
             Metric::Min => "Min",
         }
+    }
+
+    fn long(&self) -> &'static str {
+        match self {
+            Metric::Max => "Maximum",
+            Metric::Avg => "Mittelwert",
+            Metric::Min => "Minimum",
+        }
+    }
+
+    /// Word in files and in the remote control.
+    fn key(&self) -> &'static str {
+        match self {
+            Metric::Max => "max",
+            Metric::Avg => "mittel",
+            Metric::Min => "min",
+        }
+    }
+
+    fn from_key(t: &str) -> Option<Metric> {
+        Self::ALL.into_iter().find(|m| m.key() == t)
     }
 }
 
@@ -272,8 +293,11 @@ struct Tool {
     in_chart: bool,
     hi_on: bool,
     hi: f32,
+    /// which value of a line/area is compared with the upper and the lower limit
+    hi_metric: Metric,
     lo_on: bool,
     lo: f32,
+    lo_metric: Metric,
     in_alarm: bool,
     /// own emissivity instead of the one for the whole picture
     emissivity: Option<f32>,
@@ -322,12 +346,53 @@ impl Tool {
         }
     }
 
+    /// Value compared with the upper (`over`) or the lower limit; `None` = there is only one.
+    fn limit_metric(&self, over: bool) -> Option<Metric> {
+        (!self.shape.single()).then_some(if over { self.hi_metric } else { self.lo_metric })
+    }
+
+    /// Do both limits watch the same value?
+    fn one_metric(&self) -> bool {
+        self.limit_metric(true) == self.limit_metric(false)
+    }
+
+    fn watched(&self, over: bool) -> f32 {
+        self.limit_metric(over).map_or(self.reading.value, |m| metric_value(m, &self.reading))
+    }
+
+    /// „Mittel “ in front of a limit, nothing for tools with one value.
+    fn watched_text(&self, over: bool) -> String {
+        self.limit_metric(over).map(|m| format!("{} ", m.name())).unwrap_or_default()
+    }
+
+    /// Limits exceeded right now, e.g. „Mittel über 50,0 °C“.
+    fn alarm_text(&self, u: TempUnit) -> String {
+        let v = alarm::violations(self);
+        let parts = [("über", true), ("unter", false)].into_iter().zip(v).filter_map(|((side, over), v)| Some(format!("{}{side} {}", self.watched_text(over), self.fmt(v?.0, u))));
+        parts.collect::<Vec<_>>().join(", ")
+    }
+
     /// Name for tables; says when the tool has its own emissivity.
     fn title(&self) -> String {
         match self.emissivity {
             Some(e) => format!("{} (ε {})", self.name, fmt_num(e, 2)),
             None => self.name.clone(),
         }
+    }
+}
+
+/// Tools of a running table with the number of columns each gets, and how it was begun:
+/// unit and number format stay, whatever is switched meanwhile.
+struct Columns {
+    ids: Vec<(u32, usize)>,
+    unit: TempUnit,
+    style: CsvStyle,
+}
+
+impl std::ops::Deref for Columns {
+    type Target = [(u32, usize)];
+    fn deref(&self) -> &Self::Target {
+        &self.ids
     }
 }
 
@@ -518,6 +583,8 @@ pub struct ThermoApp {
     compare: Option<Compare>,
     show_compare: bool,
     raw_began: chrono::DateTime<chrono::Local>,
+    /// the file beside the raw recording is final until the next picture is recorded
+    raw_settled: bool,
     chart_zoom: Option<(f64, f64)>,
 
     history: History,
@@ -541,11 +608,11 @@ pub struct ThermoApp {
     cap_info: bool,
     interval: Interval,
     video: Option<VideoRecorder>,
-    video_csv: Option<(CsvLogger, Vec<(u32, usize)>)>,
+    video_csv: Option<(CsvLogger, Columns)>,
     video_scale: u32,
     video_with_csv: bool,
     raw_rec: Option<RawWriter>,
-    logger: Option<(CsvLogger, Vec<(u32, usize)>)>,
+    logger: Option<(CsvLogger, Columns)>,
     log_every: f32,
     last_log: Option<Instant>,
 
@@ -700,6 +767,7 @@ impl ThermoApp {
             compare: None,
             show_compare: false,
             raw_began: chrono::Local::now(),
+            raw_settled: false,
             chart_zoom: None,
             history: History::new(),
             t0: Instant::now(),
@@ -1250,8 +1318,10 @@ impl ThermoApp {
             in_chart: true,
             hi_on: false,
             hi: 60.0,
+            hi_metric: Metric::Max,
             lo_on: false,
             lo: 5.0,
+            lo_metric: Metric::Max,
             in_alarm: false,
             emissivity: None,
             reading: Reading::default(),
@@ -1490,12 +1560,14 @@ impl ThermoApp {
         }
         let label = if names.len() == 1 { names[0].clone() } else { format!("{} CSV-Tabellen", names.len()) };
         // show the table with the settings it was saved with; from here on they can be changed
+        self.settle_sidecar();
         self.emission = imp.settings;
         self.file_origin = paths.first().and_then(|p| file_time(p));
         self.start_file_source(FrameStore::Memory { frames, names }, label);
     }
 
     fn start_file_source(&mut self, mut store: FrameStore, name: String) {
+        self.settle_sidecar();
         self.stop_source();
         self.log(format!("Geöffnet: {name} ({} Bilder)", store.frames()));
         if let Ok((_, f)) = store.read(0) {
@@ -1511,6 +1583,10 @@ impl ThermoApp {
             self.chart_window = 0.0;
             self.compute_curve();
         }
+        // values and colours at once: until the next refresh something may ask for the picture,
+        // which can have another size. From far away the automatic range starts right at it.
+        (self.cur_lo, self.cur_hi) = (-1e6, 1e6);
+        self.evaluate(true);
     }
 
     /// Shows picture `i` of the opened file.
@@ -1725,6 +1801,7 @@ impl ThermoApp {
         let f = raw.transformed(self.rotation, self.flip_h, self.flip_v);
         // everything goes on behind a still picture; only the window shows the old one
         match self.raw_rec.as_mut().map(|r| r.push(&f)) {
+            Some(Ok(true)) => self.raw_settled = false,
             Some(Ok(false)) => self.stop_raw_recording("beendet (Bildgröße geändert)"),
             Some(Err(e)) => {
                 let kept = self.raw_rec.take().map(|r| format!("{} Bilder in {}", r.frames, r.path.display())).unwrap_or_default();
@@ -1783,7 +1860,7 @@ impl ThermoApp {
         self.evaluate(self.new_frame);
         if self.new_frame {
             self.new_frame = false;
-            self.alarm_tick(Instant::now());
+            self.alarm_tick(self.alarm_clock());
             self.sample_history();
             self.write_logs();
             self.capture_tick();
@@ -1899,7 +1976,7 @@ impl ThermoApp {
         let readings = measure_tools(&self.tools, f, &self.emission, &self.temps, &mut self.luts);
         for (t, r) in self.tools.iter_mut().zip(readings) {
             t.reading = r;
-            t.in_alarm = alarm::violated(t).is_some();
+            t.in_alarm = alarm::violations(t).iter().any(Option::is_some);
         }
     }
 
@@ -1942,13 +2019,14 @@ impl ThermoApp {
         self.history.push(now, &vals);
     }
 
-    /// Tools with the number of columns each gets.
-    fn csv_ids(&self) -> Vec<(u32, usize)> {
-        self.tools.iter().map(|t| (t.id, if t.shape.single() { 1 } else { 3 })).collect()
+    /// Columns of a table that begins now.
+    fn csv_ids(&self) -> Columns {
+        let ids = self.tools.iter().map(|t| (t.id, if t.shape.single() { 1 } else { 3 })).collect();
+        Columns { ids, unit: self.unit, style: self.csv_style() }
     }
 
-    fn csv_header(&self, ids: &[(u32, usize)]) -> Vec<String> {
-        let u = self.unit.label();
+    fn csv_header(&self, ids: &Columns) -> Vec<String> {
+        let u = ids.unit.label();
         let mut h = vec![
             "Zeit".to_string(),
             "Millisekunden".to_string(),
@@ -1957,13 +2035,13 @@ impl ThermoApp {
             format!("Mittel [{u}]"),
             format!("Mitte [{u}]"),
         ];
-        for (id, _) in ids {
+        for (id, _) in ids.iter() {
             if let Some(t) = self.tools.iter().find(|t| t.id == *id) {
-                let (n, u) = (t.title(), t.unit(self.unit));
+                let (n, u) = (t.title(), t.unit(ids.unit));
                 if t.shape.single() {
-                    h.push(self.csv_style().text(&format!("{n} [{u}]")));
+                    h.push(ids.style.text(&format!("{n} [{u}]")));
                 } else {
-                    h.extend(["Max", "Mittel", "Min"].map(|m| self.csv_style().text(&format!("{n} {m} [{u}]"))));
+                    h.extend(["Max", "Mittel", "Min"].map(|m| ids.style.text(&format!("{n} {m} [{u}]"))));
                 }
             }
         }
@@ -1971,9 +2049,8 @@ impl ThermoApp {
         h
     }
 
-    fn csv_row(&self, ids: &[(u32, usize)], started: Instant) -> Vec<String> {
-        let st = self.csv_style();
-        let u = self.unit;
+    fn csv_row(&self, ids: &Columns, started: Instant) -> Vec<String> {
+        let (st, u) = (ids.style, ids.unit);
         let n = |c: f32| st.num(u.from_c(c), 2);
         let mut r = vec![
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
@@ -1983,7 +2060,7 @@ impl ThermoApp {
             n(self.stats.mean),
             n(self.stats.center),
         ];
-        for (id, cells) in ids {
+        for (id, cells) in ids.iter() {
             if let Some(t) = self.tools.iter().find(|t| t.id == *id) {
                 if t.shape.single() {
                     r.push(st.num(t.conv(u, t.reading.value), 2));
@@ -2000,7 +2077,6 @@ impl ThermoApp {
     }
 
     fn write_logs(&mut self) {
-        let st = self.csv_style();
         let due = match self.last_log {
             None => true,
             Some(t) => t.elapsed().as_secs_f32() >= self.log_every,
@@ -2008,8 +2084,8 @@ impl ThermoApp {
         if due {
             let row = self.logger.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
             let mut r = Ok(());
-            if let (Some(row), Some((lg, _))) = (row, &mut self.logger) {
-                r = lg.row(&row, &st);
+            if let (Some(row), Some((lg, ids))) = (row, &mut self.logger) {
+                r = lg.row(&row, &ids.style);
                 self.last_log = Some(Instant::now());
             }
             if let Err(e) = r {
@@ -2019,8 +2095,8 @@ impl ThermoApp {
         }
         let row = self.video_csv.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
         let mut r = Ok(());
-        if let (Some(row), Some((lg, _))) = (row, &mut self.video_csv) {
-            r = lg.row(&row, &st);
+        if let (Some(row), Some((lg, ids))) = (row, &mut self.video_csv) {
+            r = lg.row(&row, &ids.style);
         }
         if let Err(e) = r {
             self.video_csv = None;
@@ -2413,13 +2489,14 @@ impl ThermoApp {
             };
             let c = t.color;
             tools.push(format!(
-                "{{\"name\":{},\"art\":{},\"farbe\":\"#{:02x}{:02x}{:02x}\",\"alarm\":{},\"einheit\":{},\"werte\":{{{}}}}}",
+                "{{\"name\":{},\"art\":{},\"farbe\":\"#{:02x}{:02x}{:02x}\",\"alarm\":{},\"alarm_text\":{},\"einheit\":{},\"werte\":{{{}}}}}",
                 json_str(&t.name),
                 json_str(t.kind_name()),
                 c.r(),
                 c.g(),
                 c.b(),
                 t.in_alarm,
+                json_str(&t.alarm_text(u)),
                 json_str(t.unit(u)),
                 vals.join(",")
             ));
@@ -2503,7 +2580,7 @@ impl ThermoApp {
             };
             let c = t.color;
             tools.push(format!(
-                "{{\"id\":{},\"name\":{},\"art\":{},\"farbe\":\"#{:02x}{:02x}{:02x}\",\"metriken\":[{},{},{}],\"verlauf\":{},\"hi_an\":{},\"hi\":{},\"lo_an\":{},\"lo\":{},\"wert\":{},\"details\":{},\"alarm\":{}}}",
+                "{{\"id\":{},\"name\":{},\"art\":{},\"farbe\":\"#{:02x}{:02x}{:02x}\",\"metriken\":[{},{},{}],\"verlauf\":{},\"hi_an\":{},\"hi\":{},\"hi_wert\":\"{}\",\"lo_an\":{},\"lo\":{},\"lo_wert\":\"{}\",\"wert\":{},\"details\":{},\"alarm\":{}}}",
                 t.id,
                 json_str(&t.name),
                 json_str(t.kind_name()),
@@ -2516,8 +2593,10 @@ impl ThermoApp {
                 b(t.in_chart),
                 b(t.hi_on),
                 f(t.hi),
+                t.hi_metric.key(),
                 b(t.lo_on),
                 f(t.lo),
+                t.lo_metric.key(),
                 json_str(&t.fmt(tool_value(t), u)),
                 json_str(&details),
                 b(t.in_alarm)
@@ -2654,6 +2733,8 @@ impl ThermoApp {
                         ("verlauf", _) => t.in_chart = on,
                         ("hi_an", _) => t.hi_on = on,
                         ("hi", Some(v)) => t.hi = v.clamp(-50.0, 600.0),
+                        ("hi_wert", _) => t.hi_metric = Metric::from_key(&text).unwrap_or(t.hi_metric),
+                        ("lo_wert", _) => t.lo_metric = Metric::from_key(&text).unwrap_or(t.lo_metric),
                         ("lo_an", _) => t.lo_on = on,
                         ("lo", Some(v)) => t.lo = v.clamp(-50.0, 600.0),
                         _ => {}
@@ -2895,6 +2976,7 @@ impl ThermoApp {
         match RawWriter::create(path.clone(), w, h) {
             Ok(r) => {
                 self.raw_rec = Some(r);
+                self.raw_settled = false;
                 self.raw_began = chrono::Local::now();
                 self.write_sidecar(&path, self.raw_began);
                 self.log(format!("Rohdaten-Aufzeichnung gestartet: {}", path.display()));
@@ -2904,9 +2986,9 @@ impl ThermoApp {
     }
 
     fn stop_raw_recording(&mut self, why: &str) {
+        // once more: tools and emission values as they were at the end
+        self.settle_sidecar();
         if let Some(r) = self.raw_rec.take() {
-            // once more: tools and emission values as they were at the end
-            self.write_sidecar(&r.path, self.raw_began);
             let msg = format!("Rohdaten-Aufzeichnung {why}: {} Bilder, {}", r.frames, r.path.display());
             match r.finish() {
                 Ok(()) => self.log(msg),
@@ -2966,7 +3048,7 @@ impl ThermoApp {
         let path = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("verlauf_export"), &[".csv"])));
         let mut header = vec!["Zeit".to_string(), "Millisekunden".to_string()];
         for s in self.history.series.iter().filter(|s| !s.gone) {
-            header.push(format!("{} [{}]", s.name, s.unit(self.unit)));
+            header.push(st.text(&format!("{} [{}]", s.name, s.unit(self.unit))));
         }
         match CsvLogger::create(path.clone(), &header, &st) {
             Ok(mut l) => {
@@ -3815,6 +3897,30 @@ impl ThermoApp {
                         }
                     }
                     let diff = t.is_diff();
+                    if !t.shape.single() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut t.in_chart, RichText::new("im Verlauf").small());
+                            own_eps_box(ui, &mut t.emissivity, picture_e);
+                            own_eps_value(ui, &mut t.emissivity);
+                        });
+                        for (label, over) in [("Alarm >", true), ("Alarm <", false)] {
+                            let (on, limit, metric) = if over { (&mut t.hi_on, &mut t.hi, &mut t.hi_metric) } else { (&mut t.lo_on, &mut t.lo, &mut t.lo_metric) };
+                            ui.horizontal(|ui| {
+                                ui.checkbox(on, RichText::new(label).small());
+                                ui.add_enabled(*on, temp_dv(limit, u));
+                                ui.add_enabled_ui(*on, |ui| {
+                                    ui.label(RichText::new("zählt:").small().color(MUTED));
+                                    for m in Metric::ALL {
+                                        ui.add(egui::Button::new(RichText::new(m.name()).small()).selected(*metric == m))
+                                            .on_hover_text(format!("{} des Werkzeugs mit dieser Grenze vergleichen", m.long()))
+                                            .clicked()
+                                            .then(|| *metric = m);
+                                    }
+                                });
+                            });
+                        }
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut t.in_chart, RichText::new("im Verlauf").small());
                         ui.checkbox(&mut t.hi_on, RichText::new("Alarm >").small());
@@ -3823,17 +3929,12 @@ impl ThermoApp {
                     ui.horizontal(|ui| {
                         let x = ui.cursor().left();
                         if !diff {
-                            let mut own = t.emissivity.is_some();
-                            if ui.checkbox(&mut own, RichText::new("eigenes ε").small()).on_hover_text("Eigener Emissionsgrad für ein Bauteil aus anderem Material als der Rest des Bildes").changed() {
-                                t.emissivity = own.then_some(picture_e);
-                            }
+                            own_eps_box(ui, &mut t.emissivity, picture_e);
                         }
                         ui.add_space(92.0 - (ui.cursor().left() - x));
                         ui.checkbox(&mut t.lo_on, RichText::new("Alarm <").small());
                         ui.add_enabled(t.lo_on, if diff { diff_dv(&mut t.lo, u) } else { temp_dv(&mut t.lo, u) });
-                        if let Some(e) = &mut t.emissivity {
-                            ui.add(eps_dv(e).prefix("ε ")).on_hover_text("Emissionsgrad nur für dieses Werkzeug");
-                        }
+                        own_eps_value(ui, &mut t.emissivity);
                     });
                 });
             ui.add_space(4.0);
@@ -4268,8 +4369,13 @@ impl ThermoApp {
                 }
             }
             for t in &mut self.tools {
-                let txt = RichText::new(format!("■ {}", t.name)).color(if t.in_chart { t.color } else { MUTED });
-                if ui.add(egui::Button::new(txt).selected(t.in_chart).small()).clicked() {
+                let unit = if t.is_diff() { format!(" [{}]", t.unit(self.unit)) } else { String::new() };
+                let txt = RichText::new(format!("■ {}{unit}", t.name)).color(if t.in_chart { t.color } else { MUTED });
+                let mut r = ui.add(egui::Button::new(txt).selected(t.in_chart).small());
+                if t.is_diff() {
+                    r = r.on_hover_text("Differenzen haben eine eigene Skala am rechten Rand");
+                }
+                if r.clicked() {
                     t.in_chart = !t.in_chart;
                 }
             }
@@ -4289,6 +4395,7 @@ impl ThermoApp {
                 }
                 if ui.button("Leeren").clicked() {
                     self.history.clear();
+                    self.chart_zoom = None;
                 }
                 if ui
                     .add(egui::Button::new(if self.chart_paused { "▶" } else { "⏸" }).selected(self.chart_paused))
@@ -4712,7 +4819,8 @@ fn from_hex(t: &str) -> Option<Color32> {
     Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-/// One line of the settings file: kind (with `@` and its own emissivity), coordinates, colour, shown values, chart, limits, name.
+/// One line of the settings file: kind (with `@` and its own emissivity), coordinates, colour, shown
+/// values, chart, limits (`ja:mittel` = another value than the maximum counts), name.
 fn tool_to_text(t: &Tool, all: &[Tool]) -> String {
     let (kind, xy) = match t.shape {
         Shape::Spot { x, y } => ("punkt", vec![x, y]),
@@ -4724,24 +4832,33 @@ fn tool_to_text(t: &Tool, all: &[Tool]) -> String {
         Shape::Poly { .. } => ("polygon", t.shape.corners().iter().flat_map(|p| [p.0, p.1]).collect()),
     };
     let xy: Vec<String> = xy.iter().map(|v| v.to_string()).collect();
+    let limit = |on: bool, m: Metric| if m == Metric::Max { yes_no(on).to_string() } else { format!("{}:{}", yes_no(on), m.key()) };
     let m: String = t.metrics.iter().map(|m| if *m { '1' } else { '0' }).collect();
-    format!(
+    let line = format!(
         "{kind}{} {} {} {m} {} {} {} {} {} {}",
         t.emissivity.map(|e| format!("@{e}")).unwrap_or_default(),
         xy.join(","),
         hex(t.color),
         yes_no(t.in_chart),
-        yes_no(t.hi_on),
+        limit(t.hi_on, t.hi_metric),
         t.hi,
-        yes_no(t.lo_on),
+        limit(t.lo_on, t.lo_metric),
         t.lo,
-        t.name
-    )
+        t.name.trim()
+    );
+    line.trim_end().to_string() // as it is read, also without a name
 }
 
 /// Reads a line of `tool_to_text` (the id is given later).
 fn tool_from_text(line: &str) -> Option<Tool> {
-    let p: Vec<&str> = line.splitn(10, ' ').collect();
+    let mut p: Vec<&str> = line.splitn(10, ' ').collect();
+    if p.len() == 9 {
+        p.push(""); // the name was deleted
+    }
+    let limit = |t: &str| {
+        let (on, m) = t.split_once(':').unwrap_or((t, Metric::Max.key()));
+        Some((settings::flag(on)?, Metric::from_key(m)?))
+    };
     let [kind, xy, color, m, chart, hi_on, hi, lo_on, lo, name] = p[..] else { return None };
     let (kind, eps) = match kind.split_once('@') {
         Some((k, e)) => (k, Some(e.parse::<f32>().ok().filter(|e| (0.01..=1.0).contains(e))?)),
@@ -4764,6 +4881,7 @@ fn tool_from_text(line: &str) -> Option<Tool> {
     if m.len() != 3 {
         return None;
     }
+    let ((hi_on, hi_metric), (lo_on, lo_metric)) = (limit(hi_on)?, limit(lo_on)?);
     Some(Tool {
         id: 0,
         name: name.chars().take(40).collect(),
@@ -4771,10 +4889,12 @@ fn tool_from_text(line: &str) -> Option<Tool> {
         color: from_hex(color)?,
         metrics: [m[0] == b'1', m[1] == b'1', m[2] == b'1'],
         in_chart: settings::flag(chart)?,
-        hi_on: settings::flag(hi_on)?,
+        hi_on,
         hi: num(hi, 5000.0)?,
-        lo_on: settings::flag(lo_on)?,
+        hi_metric,
+        lo_on,
         lo: num(lo, 5000.0)?,
+        lo_metric,
         in_alarm: false,
         emissivity: eps,
         reading: Reading::default(),
@@ -5307,6 +5427,19 @@ fn diff_dv(v: &mut f32, unit: TempUnit) -> egui::DragValue<'_> {
         .custom_parser(move |s| parse_number(s).map(|v| unit.diff_to_c(v as f32) as f64))
 }
 
+fn own_eps_box(ui: &mut egui::Ui, e: &mut Option<f32>, picture: f32) {
+    let mut own = e.is_some();
+    if ui.checkbox(&mut own, RichText::new("eigenes ε").small()).on_hover_text("Eigener Emissionsgrad für ein Bauteil aus anderem Material als der Rest des Bildes").changed() {
+        *e = own.then_some(picture);
+    }
+}
+
+fn own_eps_value(ui: &mut egui::Ui, e: &mut Option<f32>) {
+    if let Some(e) = e {
+        ui.add(eps_dv(e).prefix("ε ")).on_hover_text("Emissionsgrad nur für dieses Werkzeug");
+    }
+}
+
 fn eps_dv(v: &mut f32) -> egui::DragValue<'_> {
     egui::DragValue::new(v)
         .speed(0.01)
@@ -5769,6 +5902,119 @@ mod tests {
         assert!(app.notice.as_ref().unwrap().contains("Öffnen fehlgeschlagen"));
         assert!(matches!(app.source, Source::Playback(_)));
         drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The columns say °C: switching the display must not write °F below them.
+    #[test]
+    fn running_tables_keep_their_unit_and_style() {
+        let (mut app, dir) = measuring_app("tabelle_einheit");
+        let ctx = app.egui_ctx.clone();
+        app.log_every = 0.0;
+        app.toggle_logger();
+        app.toggle_video();
+        let files = [app.logger.as_ref().unwrap().0.path.clone(), app.video_csv.as_ref().unwrap().0.path.clone()];
+        for unit in [TempUnit::Celsius, TempUnit::Fahrenheit] {
+            app.unit = unit;
+            app.csv_german = unit == TempUnit::Celsius;
+            app.incoming(picture());
+            app.process(&ctx);
+        }
+        app.toggle_logger();
+        app.toggle_video();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split(';').collect()).collect();
+            assert_eq!(rows.len(), 3, "{text}");
+            assert_eq!(rows[1].len(), rows[0].len());
+            assert_eq!(rows[1][2..], rows[2][2..], "gleiches Bild, gleiche Zahlen: {text}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exported_curve_with_separators_in_names() {
+        let (mut app, dir) = measuring_app("verlauf_namen");
+        app.tools[0].name = "Lager; \"links\"".into();
+        app.last_sample = -1e9;
+        app.sample_history();
+        app.export_history();
+        let file = std::fs::read_dir(dir.join("aufnahmen")).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("verlauf_export")).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let (head, row) = (text.lines().next().unwrap(), text.lines().nth(1).unwrap());
+        assert!(head.contains("\"Lager; \"\"links\"\" [°C]\""), "{head}");
+        assert_eq!(head.replace("Lager; ", "").split(';').count(), row.split(';').count());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tool_without_a_name_survives_a_restart() {
+        let (mut app, _cmds, dir) = test_app("ohne_namen");
+        app.tools.clear();
+        let a = app.add_tool(Shape::Spot { x: 1.0, y: 2.0 });
+        let b = app.add_tool(Shape::Spot { x: 3.0, y: 4.0 });
+        app.add_delta(a, b).unwrap();
+        app.tools[0].name = "  ".into();
+        app.settings_tick(true);
+        let (again, _cmds) = start_app(&dir);
+        assert_eq!(again.tools.len(), 3, "{:?}", again.events);
+        assert_eq!(again.tools[0].shape, Shape::Spot { x: 1.0, y: 2.0 });
+        assert_eq!(again.settings_text(), app.settings_text());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Stream, compare and report may ask for the picture before the next evaluation.
+    #[test]
+    fn opening_a_larger_picture_is_consistent_at_once() {
+        let (mut app, dir) = measuring_app("groesseres_bild");
+        let p = dir.join("gross.tcraw");
+        crate::record::save_raw_single(&ThermalFrame { w: 320, h: 240, raw: vec![19500; 320 * 240] }, p.clone()).unwrap();
+        app.open_reference(&p);
+        app.open_paths(vec![p]);
+        assert!(app.render_capture(1, false).width() >= 320);
+        assert!(app.cur_lo > app.stats.min - 1.5 && app.cur_hi < app.stats.max + 1.5, "die Farben passen sofort zum Bild");
+        assert_eq!(app.difference().unwrap().d.len(), 320 * 240);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chosen_alarm_values_in_files_and_remote_control() {
+        let (mut app, dir) = measuring_app("kennwert_ueberall");
+        // the default is written as before, so other versions read it
+        assert!(app.settings_text().contains(" 010 ja nein 60 nein 5 Wand\n"));
+        let id = app.tools[1].id.to_string();
+        let mut set = |field: &str, value: &str| {
+            let params = [("id", id.as_str()), ("feld", field), ("wert", value)].map(|(k, v)| (k.to_string(), v.to_string()));
+            app.apply_command(Command { action: "werkzeug".into(), params: params.into_iter().collect() });
+        };
+        set("hi_wert", "mittel");
+        set("lo_wert", "min");
+        set("lo_wert", "median"); // unknown: stays
+        set("hi_an", "1");
+        set("hi", "38");
+        assert_eq!((app.tools[1].hi_metric, app.tools[1].lo_metric), (Metric::Avg, Metric::Min));
+        assert!(app.remote_state_json().contains("\"hi_an\":true,\"hi\":38.00,\"hi_wert\":\"mittel\",\"lo_an\":false,\"lo\":5.00,\"lo_wert\":\"min\""));
+        app.evaluate(false);
+        assert!(app.tools[1].in_alarm && app.stream_json().contains("\"alarm\":true,\"alarm_text\":\"Mittel über 38,0 °C\""));
+        app.tools[1].hi = 45.0; // between mean and maximum
+        app.evaluate(false);
+        assert!(!app.tools[1].in_alarm && app.stream_json().contains("\"alarm\":false,\"alarm_text\":\"\""));
+
+        let line = tool_to_text(&app.tools[1], &app.tools);
+        assert!(line.ends_with(" 010 ja ja:mittel 45 nein:min 5 Wand"), "{line}");
+        let back = tool_from_text(&line).unwrap();
+        assert_eq!((back.hi_on, back.hi_metric, back.lo_on, back.lo_metric), (true, Metric::Avg, false, Metric::Min));
+        let old = tool_from_text("bereich 12,106,76,148 #5ac8ff 100 ja ja 60 nein 5 B1").unwrap();
+        assert_eq!((old.hi_on, old.hi_metric, old.lo_metric), (true, Metric::Max, Metric::Max));
+        assert!(tool_from_text("bereich 12,106,76,148 #5ac8ff 100 ja ja:median 60 nein 5 B1").is_none());
+        // settings and undo
+        app.settings_tick(true);
+        let (again, _cmds) = start_app(&dir);
+        assert_eq!(again.tools[1].hi_metric, Metric::Avg);
+        app.undo.reset(app.snapshot());
+        app.tools[1].hi_metric = Metric::Min;
+        app.undo_step(true);
+        assert_eq!(app.tools[1].hi_metric, Metric::Avg);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

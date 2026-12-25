@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.7.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**61 Funktionen: 58 vorhanden, 3 teilweise, 0 offen.**
+**63 Funktionen: 60 vorhanden, 3 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -46,6 +46,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Größe eines vorhandenen Werkzeugs ändern | Vorhanden | Griffe am angeklickten Werkzeug |
 | Rückgängig und Wiederherstellen | Vorhanden | 100 Schritte für Messwerkzeuge und Emissionswerte |
 | Alarmgrenzen oben/unten je Werkzeug | Vorhanden | sichtbar im Bild und unter „Ereignisse“ |
+| Alarmgrenze auf Max, Mittel oder Min | Vorhanden | bei Bereichen und Linien, für jede Grenze getrennt; Vorgabe Max |
 | Alarmton | Teilweise | umgesetzt, abschaltbar und quittierbar; am Lautsprecher noch nicht geprüft |
 | Alarmprotokoll als Datei | Vorhanden | `alarm.rs`: eine Zeile je Alarm mit Dauer und Spitzenwert |
 | Foto bei Alarm | Vorhanden | höchstens alle 10 Sekunden eines |
@@ -55,6 +56,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Funktion | Status | Hinweis |
 |---|---|---|
 | Kurven mehrerer Messwerkzeuge gleichzeitig | Vorhanden | bis 400 000 Werte je Kurve |
+| Eigene Skala für Differenzen | Vorhanden | rechts am Verlauf, auch im Messbericht |
 | Zeitfenster, Anhalten, Ablesen mit der Maus | Vorhanden | |
 | Export als CSV | Vorhanden | Millisekunden, deutsches Excel wählbar |
 | In die Kurve hineinzoomen | Vorhanden | Mausrad, Ziehen, Doppelklick; kurze Spitzen bleiben sichtbar |

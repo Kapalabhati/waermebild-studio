@@ -96,8 +96,9 @@ Emissionsgrad. Farben, heißester und kältester Punkt gelten weiter für den We
   Linien und Bereichen der erste gewählte Wert aus Max, Mittel, Min.
 - Bereichsform wählen: langer Klick oder Rechtsklick auf das Bereichs-Symbol.
 - Bei Linien und Bereichen Max, Mittel und Min einzeln oder gemeinsam anzeigen.
-- **Alarmgrenzen** je Werkzeug (oberer und unterer Grenzwert). Bei Linien und Bereichen zählt das
-  Maximum.
+- **Alarmgrenzen** je Werkzeug (oberer und unterer Grenzwert). Bei Linien und Bereichen steht neben jeder
+  Grenze, welcher Wert **zählt**: Max, Mittel oder Min. Vorgabe ist Max. Soll keine Stelle zu kalt werden,
+  bei „Alarm <“ **Min** wählen.
 - **Messvorlagen** speichern alle Messwerkzeuge, Grenzen und Emissionswerte unter einem Namen.
 - **Bereichsanalyse**: Maximum, Minimum, Mittelwert, Median, Streuung (σ), Spannweite, Pixelzahl,
   Anteil über einer Schwelle; dazu ein **Histogramm**. Bei Kreis und Polygon zählen genau die Pixel
@@ -111,19 +112,25 @@ Unter **Messwerte → Alarme** lässt sich wählen, was bei einem Alarm geschieh
   Ein neuer Alarm ist wieder zu hören. **Ton testen** spielt ihn zur Probe.
 - **Foto:** `alarm_….png` im Speicherort, höchstens alle zehn Sekunden eines.
 - **Protokoll:** `alarme_….csv` mit einer Zeile je Alarm: Beginn, Ende, Dauer, Werkzeug, Grenze,
-  Spitzenwert, Quelle und Foto. Ein laufender Alarm steht sofort in der Datei.
+  Spitzenwert, Quelle und Foto. Ein laufender Alarm steht sofort in der Datei. Die Spalte „Grenze“ nennt
+  den Wert, wenn nicht das Maximum zählt, z. B. „Mittel über“. Nach 2000 Alarmen beginnt eine neue Datei;
+  ein dann noch laufender Alarm steht in beiden.
 
 Ein Alarm endet, wenn der Wert eine Sekunde lang wieder innerhalb der Grenzen liegt. In geöffneten
-Aufnahmen werden Alarme nur angezeigt.
+Aufnahmen werden Alarme nur angezeigt, mit Uhrzeit und Dauer der Aufnahme. Zählen für die obere und die
+untere Grenze verschiedene Werte, können beide Alarme gleichzeitig laufen.
 
 ## 6. Temperaturverlauf
 
 Die Werte aller Messwerkzeuge werden fortlaufend als Kurve gezeigt. **CSV-Export** schreibt den
 Verlauf mit Datum/Uhrzeit (auf die Millisekunde) und vergangenen Millisekunden. Das
-fortlaufende **Temperatur-Protokoll** schreibt in einstellbarem Abstand in eine CSV-Datei.
+fortlaufende **Temperatur-Protokoll** schreibt in einstellbarem Abstand in eine CSV-Datei. Spalten,
+Einheit und Zahlenformat bleiben wie beim Start, auch wenn sie währenddessen umgestellt werden; später
+hinzugefügte Werkzeuge stehen erst im nächsten Protokoll.
 
 Das Mausrad vergrößert die Zeitachse an der Mausposition, Ziehen verschiebt sie, ein Doppelklick zeigt
-wieder alles. Differenzen werden in K gezeichnet und nutzen dieselbe Skala wie die Temperaturen.
+wieder alles. Differenzen haben eine eigene Skala am rechten
+Rand in K (bei °F in °F).
 
 ## 7. Aufnehmen
 

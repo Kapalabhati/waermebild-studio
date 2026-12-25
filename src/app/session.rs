@@ -54,6 +54,15 @@ impl ThermoApp {
         }
     }
 
+    /// Another file is opened while a raw recording is still open: what belongs to the
+    /// recording is stored now, before the file changes tools and emission values.
+    pub(super) fn settle_sidecar(&mut self) {
+        if let (Some(p), false) = (self.raw_rec.as_ref().map(|r| r.path.clone()), self.raw_settled) {
+            self.write_sidecar(&p, self.raw_began);
+            self.raw_settled = true;
+        }
+    }
+
     /// Start time from the file beside a recording, and an offer to use its values.
     /// Recordings without such a file work as before.
     pub(super) fn read_sidecar(&self, raw: &std::path::Path) -> (Option<chrono::DateTime<chrono::Local>>, Option<Offer>) {
@@ -77,6 +86,9 @@ impl ThermoApp {
         self.undo_mark();
         self.apply_measurement(&mut v);
         self.log(what.to_string());
+        if self.logger.is_some() || self.video_csv.is_some() {
+            self.log("Hinweis: Die laufende Tabelle behält ihre Spalten – neue Messwerkzeuge stehen erst in der nächsten");
+        }
         if !v.bad.is_empty() {
             self.alert(format!("{what}, aber nicht lesbar: {}", v.bad.join(", ")));
         }
@@ -293,6 +305,7 @@ mod tests {
         app.tools[0].name = "Gehäuse = oben".into();
         app.tools[0].emissivity = Some(0.33);
         (app.tools[0].hi_on, app.tools[0].hi) = (true, 71.5);
+        (app.tools[0].hi_metric, app.tools[0].lo_metric) = (Metric::Avg, Metric::Min);
         app.add_delta(a, b).unwrap();
         app.toggle_raw();
         let p = app.raw_rec.as_ref().unwrap().path.clone();
@@ -367,6 +380,26 @@ mod tests {
         assert_eq!(again.own_materials.len(), 2, "Zurücksetzen löscht keine eigenen Materialien");
         again.delete_template("Motor 1_ links_rechts");
         assert_eq!(again.templates.as_deref(), Some(&[][..]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A second file is opened and its values accepted while a recording is still open.
+    #[test]
+    fn opened_file_does_not_change_the_values_of_a_running_recording() {
+        let (mut app, _cmds, dir) = test_app("beiwerk_fremd");
+        let other = record(&mut app);
+        app.tools.clear();
+        app.emission = EmissionSettings { emissivity: 0.9, ..Default::default() };
+        app.toggle_raw();
+        let mine = app.raw_rec.as_ref().unwrap().path.clone();
+        app.incoming(picture());
+        app.emission.emissivity = 0.8; // changed while recording: counts
+        app.open_paths(vec![other]);
+        app.accept_offer();
+        assert_eq!(app.emission.emissivity, 0.7);
+        app.toggle_raw();
+        let v = read_values(&sidecar(&mine)).unwrap();
+        assert_eq!((v.text("emissionsgrad"), v.text("werkzeuge")), (Some("0.8"), Some("0")));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

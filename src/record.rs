@@ -174,6 +174,7 @@ pub fn save_png(img: &RgbImage, path: &Path) -> Result<(), String> {
 
 // ---------------------------------------------------------------- CSV
 
+#[derive(Clone, Copy)]
 pub struct CsvStyle {
     /// German Excel: `;` between columns and a decimal comma.
     pub german: bool,

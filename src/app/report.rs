@@ -110,23 +110,25 @@ impl ThermoApp {
                     let eps = if t.is_diff() { String::new() } else { num(fmt_num(t.emissivity.unwrap_or(self.emission.emissivity), 2)) };
                     let mut limits = Vec::new();
                     if t.hi_on {
-                        limits.push(format!("höchstens {}", t.fmt(t.hi, u)));
+                        limits.push(format!("{}höchstens {}", t.watched_text(true), t.fmt(t.hi, u)));
                     }
                     if t.lo_on {
-                        limits.push(format!("mindestens {}", t.fmt(t.lo, u)));
+                        limits.push(format!("{}mindestens {}", t.watched_text(false), t.fmt(t.lo, u)));
                     }
-                    let state = match (limits.is_empty(), alarm::violated(t).is_some()) {
-                        (true, _) => "",
-                        (_, true) => "\u{2}überschritten",
+                    let state = match alarm::violations(t) {
+                        _ if limits.is_empty() => "",
+                        [Some(_), Some(_)] => "\u{2}über- und unterschritten",
+                        [Some(_), None] => "\u{2}überschritten",
+                        [None, Some(_)] => "\u{2}unterschritten",
                         _ if !t.reading.value.is_finite() => "kein Wert",
                         _ => "eingehalten",
                     };
                     let [a, b, c] = vals;
-                    vec![t.name.clone(), kind, a, b, c, eps, limits.join(", "), state.replace("über", if t.lo_on && r.value < t.lo { "unter" } else { "über" })]
+                    vec![t.name.clone(), kind, a, b, c, eps, limits.join(", "), state.to_string()]
                 })
                 .collect();
             table(&mut o, &["Name", "Art", "Wert / Max", "Mittel", "Min", "ε", "Grenze", "Ergebnis"], &rows);
-            o.push_str("<p class=\"small\">Punkt: Mittel aus 3×3 Pixeln. Bei Bereichen und Linien wird das Maximum mit der Grenze verglichen.</p>\n");
+            o.push_str("<p class=\"small\">Punkt: Mittel aus 3×3 Pixeln. Bei Bereichen und Linien steht vor der Grenze, welcher Wert mit ihr verglichen wird.</p>\n");
         }
 
         let e = &self.emission;
@@ -227,18 +229,34 @@ impl ThermoApp {
 fn chart_svg(hist: &History, from: f64, to: f64, unit: TempUnit) -> String {
     const W: f64 = 700.0;
     const H: f64 = 260.0;
-    let (l, t, r, b) = (48.0, 8.0, W - 8.0, H - 26.0);
-    let Some((y0, y1)) = crate::chart::value_range(hist, from, to, unit) else { return String::new() };
+    let temps = crate::chart::value_range(hist, from, to, unit);
+    let diffs = crate::chart::diff_range(hist, from, to, unit);
+    if temps.is_none() && diffs.is_none() {
+        return String::new();
+    }
+    let (l, t, r, b) = (48.0, 8.0, if diffs.is_some() { W - 44.0 } else { W - 8.0 }, H - 26.0);
     let sx = |x: f64| l + (x - from) / (to - from).max(1e-6) * (r - l);
-    let sy = |v: f64| b - (v - y0) / (y1 - y0).max(1e-6) * (b - t);
+    let sy = |v: f64, y: (f64, f64)| b - (v - y.0) / (y.1 - y.0).max(1e-6) * (b - t);
     let start = hist.times.first().copied().unwrap_or(0.0);
     let mut o = format!("<svg viewBox=\"0 0 {W} {H}\" width=\"100%\" font-family=\"Arial\" font-size=\"11\"><rect x=\"{l}\" y=\"{t}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"#888\"/>\n", r - l, b - t);
-    let step = crate::chart::nice_step(y1 - y0, 6.0);
-    let mut y = (y0 / step).ceil() * step;
-    while y <= y1 {
-        let p = sy(y);
-        let _ = write!(o, "<line x1=\"{l}\" x2=\"{r}\" y1=\"{p:.1}\" y2=\"{p:.1}\" stroke=\"#ddd\"/><text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>", l - 5.0, p + 4.0, fmt_num(y as f32, if step < 1.0 { 1 } else { 0 }));
-        y += step;
+    let line = |p: f64| format!("<line x1=\"{l}\" x2=\"{r}\" y1=\"{p:.1}\" y2=\"{p:.1}\" stroke=\"#ddd\"/>");
+    if let Some(range) = temps {
+        for (v, text) in crate::chart::ticks(range, 6.0, false) {
+            let p = sy(v, range);
+            let _ = write!(o, "{}<text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{text}</text>", line(p), l - 5.0, p + 4.0);
+        }
+        let _ = writeln!(o, "<text x=\"4\" y=\"14\">{}</text>", unit.label());
+    }
+    // differences: own scale at the right
+    if let Some(range) = diffs {
+        for (v, text) in crate::chart::ticks(range, 6.0, true) {
+            let p = sy(v, range);
+            if temps.is_none() {
+                o.push_str(&line(p));
+            }
+            let _ = write!(o, "<line x1=\"{r}\" x2=\"{}\" y1=\"{p:.1}\" y2=\"{p:.1}\" stroke=\"#888\"/><text x=\"{}\" y=\"{:.1}\">{text}</text>", r + 4.0, r + 7.0, p + 4.0);
+        }
+        let _ = writeln!(o, "<text x=\"{}\" y=\"{}\" text-anchor=\"end\">ΔT {}</text>", W - 2.0, H - 10.0, unit.diff_label());
     }
     for i in 0..=5 {
         let x = from + (to - from) * i as f64 / 5.0;
@@ -247,13 +265,13 @@ fn chart_svg(hist: &History, from: f64, to: f64, unit: TempUnit) -> String {
             let _ = write!(o, "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"{anchor}\">{}</text>", sx(x), H - 10.0, crate::chart::fmt_time(x - start, to - from));
         }
     }
-    let _ = write!(o, "<text x=\"4\" y=\"14\">{}</text>\n", unit.label());
     let mut legend = String::from("<p class=\"small\">");
     for s in hist.series.iter().filter(|s| s.shown()) {
         // very light screen colours are hardly visible on paper
         let c = s.color;
         let k = if c.r() as u32 * 3 + c.g() as u32 * 6 + c.b() as u32 > 1500 { 0.6 } else { 0.9 };
         let col = format!("#{:02x}{:02x}{:02x}", (c.r() as f32 * k) as u8, (c.g() as f32 * k) as u8, (c.b() as f32 * k) as u8);
+        let Some(range) = (if s.diff { diffs } else { temps }) else { continue };
         let mut part: Vec<String> = Vec::new();
         let mut flush = |part: &mut Vec<String>| {
             if part.len() > 1 {
@@ -264,13 +282,13 @@ fn chart_svg(hist: &History, from: f64, to: f64, unit: TempUnit) -> String {
         for i in crate::chart::visible_points(&hist.times, &s.values, from, to, 700) {
             let v = s.values[i];
             if v.is_finite() {
-                part.push(format!("{:.1},{:.1}", sx(hist.times[i]), sy(s.conv(unit, v) as f64)));
+                part.push(format!("{:.1},{:.1}", sx(hist.times[i]), sy(s.conv(unit, v) as f64, range)));
             } else {
                 flush(&mut part);
             }
         }
         flush(&mut part);
-        let _ = write!(legend, "<span style=\"color:{col}\">■</span> {}{} &nbsp; ", esc(&s.name), if s.diff { format!(" [{}]", s.unit(unit)) } else { String::new() });
+        let _ = write!(legend, "<span style=\"color:{col}\">■</span> {}{} &nbsp; ", esc(&s.name), if s.diff { format!(" [{}, rechte Skala]", s.unit(unit)) } else { String::new() });
     }
     format!("{o}</svg>\n{legend}</p>\n")
 }
@@ -318,6 +336,44 @@ mod tests {
         }
         let p = app.save_report().unwrap();
         assert!(p.is_file() && app.save_report().unwrap() != p, "kein Bericht wird überschrieben");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Without a difference the drawing has one scale, with one a second scale at the right.
+    #[test]
+    fn drawing_with_and_without_differences() {
+        let mut h = History::new();
+        h.ensure(1, "P1 <x>", HOT, false);
+        for i in 0..20 {
+            h.push(i as f64, &[(1, 300.0 + i as f32)]);
+        }
+        let plain = chart_svg(&h, 0.0, 19.0, TempUnit::Celsius);
+        assert!(plain.contains("width=\"644\"") && !plain.contains("ΔT") && !plain.contains("rechte Skala"));
+        h.ensure(2, "D1", COLD, true);
+        h.series[1].values = (0..20).map(|i| i as f32 * 0.1).collect();
+        let both = chart_svg(&h, 0.0, 19.0, TempUnit::Fahrenheit);
+        assert!(both.contains("ΔT °F") && both.contains("D1 [°F, rechte Skala]") && both.contains(">+1,0</text>"), "{both}");
+        // both curves use the height
+        for part in both.split("points=\"").skip(1) {
+            let y: Vec<f64> = part.split('"').next().unwrap().split(' ').map(|p| p.split(',').nth(1).unwrap().parse().unwrap()).collect();
+            assert!(y[0] - y[19] > 100.0, "{y:?}");
+        }
+        h.series[0].visible = false;
+        let only = chart_svg(&h, 0.0, 19.0, TempUnit::Celsius);
+        assert!(only.contains("ΔT K") && !only.contains(">°C<") && only.matches("<polyline").count() == 1);
+    }
+
+    #[test]
+    fn report_names_the_value_that_counts() {
+        let (mut app, dir) = measuring_app("bericht_kennwert");
+        let t = &mut app.tools[1]; // 26,5 … 39,0 … 52,7
+        (t.hi_on, t.hi, t.hi_metric) = (true, 38.0, Metric::Avg);
+        (t.lo_on, t.lo, t.lo_metric) = (true, 27.0, Metric::Min);
+        let h = app.report_html().unwrap();
+        assert!(h.contains("<td>Mittel höchstens 38,0 °C, Min mindestens 27,0 °C</td>"));
+        assert!(h.contains("class=\"alarm\">über- und unterschritten"));
+        (app.tools[1].hi, app.tools[1].lo) = (40.0, 26.0);
+        assert!(app.report_html().unwrap().contains("<td>eingehalten</td>"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

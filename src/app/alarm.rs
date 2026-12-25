@@ -17,6 +17,8 @@ pub struct Alarm {
     name: String,
     /// above the upper limit (else below the lower one)
     over: bool,
+    /// which value of a line or an area counts; `None` = the tool has only one
+    metric: Option<Metric>,
     limit: f32,
     pub peak: f32,
     diff: bool,
@@ -42,7 +44,15 @@ impl Alarm {
     }
 
     pub fn limit_text(&self, u: TempUnit) -> String {
-        format!("{} {}", if self.over { "über" } else { "unter" }, self.fmt(self.limit, u))
+        let m = self.metric.map(|m| format!("{} ", m.name())).unwrap_or_default();
+        format!("{m}{} {}", if self.over { "über" } else { "unter" }, self.fmt(self.limit, u))
+    }
+
+    /// Side for the table: „über“, „unter“ or e.g. „Mittel über“. The maximum is not named, as
+    /// in tables written before there was a choice.
+    fn side(&self) -> String {
+        let m = self.metric.filter(|m| *m != Metric::Max).map(|m| format!("{} ", m.name())).unwrap_or_default();
+        format!("{m}{}", if self.over { "über" } else { "unter" })
     }
 
     /// Begin, duration, tool, limit, peak – for the list in the window and the report.
@@ -111,18 +121,14 @@ impl Alarms {
     }
 }
 
-/// The limit a tool exceeds right now: (above, limit).
-pub fn violated(t: &Tool) -> Option<(bool, f32)> {
-    let v = t.reading.value;
-    if !v.is_finite() {
-        None
-    } else if t.hi_on && v > t.hi {
-        Some((true, t.hi))
-    } else if t.lo_on && v < t.lo {
-        Some((false, t.lo))
-    } else {
-        None
-    }
+/// The limits a tool exceeds right now, above and below: (limit, value). Both at once are
+/// possible when they watch different values, e.g. Max above and Min below.
+pub fn violations(t: &Tool) -> [Option<(f32, f32)>; 2] {
+    let (hi, lo) = (t.watched(true), t.watched(false));
+    let over = (t.hi_on && hi.is_finite() && hi > t.hi).then_some((t.hi, hi));
+    // limits set crosswise: one and the same value counts only as above
+    let under = (t.lo_on && lo.is_finite() && lo < t.lo && !(over.is_some() && t.one_metric())).then_some((t.lo, lo));
+    [over, under]
 }
 
 impl ThermoApp {
@@ -134,14 +140,24 @@ impl ThermoApp {
         let mut started = Vec::new();
         for a in self.alarms.list.iter_mut().filter(|a| a.ended.is_none()) {
             let tool = self.tools.iter().find(|t| t.id == a.tool);
-            let still = tool.and_then(|t| Some((violated(t)?, t.reading.value))).filter(|((over, _), _)| *over == a.over);
+            if let Some(t) = tool.filter(|t| t.name != a.name) {
+                a.name = t.name.clone(); // renamed meanwhile
+                self.alarms.dirty = true;
+            }
+            // limit switched off, another value chosen for it, tool deleted, the other limit exceeded
+            // instead or gone back in an opened recording: over at once
+            let back = !live && now < a.last_out;
+            let watched = !back
+                && tool.is_some_and(|t| {
+                    let on = if a.over { t.hi_on } else { t.lo_on };
+                    on && t.limit_metric(a.over) == a.metric && !(t.one_metric() && violations(t)[a.over as usize].is_some())
+                });
+            let still = tool.filter(|_| watched).and_then(|t| violations(t)[!a.over as usize]);
             if let Some((_, v)) = still {
                 a.last_out = now;
                 a.seconds = (now - a.began_at).as_secs_f64();
                 a.peak = if a.over { a.peak.max(v) } else { a.peak.min(v) };
             }
-            // limit switched off, tool deleted or the other limit exceeded: over at once
-            let watched = tool.is_some_and(|t| if a.over { t.hi_on } else { t.lo_on } && violated(t).is_none_or(|(o, _)| o == a.over));
             if still.is_none() && (!watched || now - a.last_out >= QUIET) {
                 a.ended = Some(a.began + chrono::Duration::milliseconds((a.seconds * 1000.0) as i64));
                 self.alarms.dirty = true;
@@ -154,19 +170,21 @@ impl ThermoApp {
             Source::Playback(pb) => pb.name.clone(),
             Source::None => String::new(),
         };
-        for t in &self.tools {
-            let Some((over, limit)) = violated(t) else { continue };
-            if self.alarms.list.iter().any(|a| a.ended.is_none() && a.tool == t.id) {
+        let began = self.picture_time();
+        for (t, over) in self.tools.iter().flat_map(|t| [(t, true), (t, false)]) {
+            let Some((limit, value)) = violations(t)[!over as usize] else { continue };
+            if self.alarms.list.iter().any(|a| a.ended.is_none() && a.tool == t.id && a.over == over) {
                 continue;
             }
             let a = Alarm {
                 tool: t.id,
                 name: t.name.clone(),
                 over,
+                metric: t.limit_metric(over),
                 limit,
-                peak: t.reading.value,
+                peak: value,
                 diff: t.is_diff(),
-                began: chrono::Local::now(),
+                began,
                 began_at: now,
                 last_out: now,
                 seconds: 0.0,
@@ -182,11 +200,20 @@ impl ThermoApp {
         for m in msgs {
             self.log(m);
         }
+        self.alarms.list.extend(started);
         if !live {
-            self.alarms.list.extend(started);
+            // played again and again: keep the newest
+            let al = &mut self.alarms;
+            let (first, mut i) = (al.first, 0);
+            let mut extra = (al.list.len() - first).saturating_sub(MAX_ROWS);
+            al.list.retain(|a| {
+                let drop = i >= first && extra > 0 && a.ended.is_some();
+                extra -= drop as usize;
+                i += 1;
+                !drop
+            });
             return;
         }
-        self.alarms.list.extend(started);
         self.trim_alarms();
         let al = &mut self.alarms;
         if fresh > 0 {
@@ -206,16 +233,30 @@ impl ThermoApp {
         self.save_alarms(now);
     }
 
-    /// Keeps the list short on long runs; the file goes on in a new one.
+    /// Keeps the list short on long runs; the file goes on in a new one. Alarms that still last
+    /// are taken along, so they stand in both files.
     fn trim_alarms(&mut self) {
         let al = &mut self.alarms;
-        if al.list.len() - al.first < MAX_ROWS || al.open() > 0 {
+        if al.list.len() - al.first < MAX_ROWS {
             return;
         }
+        al.dirty = true;
         self.finish_alarm_file();
         let al = &mut self.alarms;
-        al.list.drain(..al.list.len() - 200);
-        al.first = al.list.len();
+        let (open, mut done): (Vec<Alarm>, Vec<Alarm>) = std::mem::take(&mut al.list).into_iter().partition(|a| a.ended.is_none());
+        done.drain(..done.len().saturating_sub(200));
+        al.first = done.len();
+        al.dirty = !open.is_empty();
+        al.list = done;
+        al.list.extend(open);
+    }
+
+    /// Time for `alarm_tick`: the clock, or the position in an opened recording.
+    pub(super) fn alarm_clock(&self) -> Instant {
+        match &self.source {
+            Source::Playback(pb) => self.t0 + Duration::from_secs_f64(pb.pos_ms.max(0.0) / 1000.0),
+            _ => Instant::now(),
+        }
     }
 
     fn alarm_photo(&mut self, fresh: usize) {
@@ -287,7 +328,7 @@ impl ThermoApp {
                 a.ended.map(time).unwrap_or_else(|| "läuft noch".into()),
                 st.num(a.seconds as f32, 1),
                 st.text(&a.name),
-                if a.over { "über" } else { "unter" }.into(),
+                a.side(),
                 conv(a.limit),
                 conv(a.peak),
                 if a.diff { u.diff_label() } else { u.label() }.into(),
@@ -354,7 +395,7 @@ impl ThermoApp {
                 play_sound(true);
             }
         });
-        ui.label(RichText::new("Grenzen stellen Sie am Messwerkzeug ein. Bei Bereichen und Linien zählt das Maximum. Alarme laufen auch hinter einem Standbild weiter.").color(MUTED).small());
+        ui.label(RichText::new("Grenzen stellen Sie am Messwerkzeug ein. Bei Bereichen und Linien zählt der dort gewählte Wert: Max, Mittel oder Min. Alarme laufen auch hinter einem Standbild weiter.").color(MUTED).small());
         if self.alarms.list.is_empty() {
             return;
         }
@@ -562,6 +603,179 @@ mod tests {
         // continuing shows the live picture again
         app.set_frozen(false);
         assert!(app.show_still().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lasting_alarm_does_not_let_the_list_grow_for_ever() {
+        let (mut app, dir) = alarm_app("daueralarm");
+        app.alarms.sound = false;
+        app.add_tool(Shape::Spot { x: 20.0, y: 20.0 });
+        (app.tools[1].hi_on, app.tools[1].hi) = (true, 50.0);
+        let t0 = Instant::now();
+        app.tools[1].reading = Reading::one(80.0);
+        for i in 0..MAX_ROWS as u64 + 50 {
+            app.alarms.log = i > MAX_ROWS as u64 - 5;
+            step(&mut app, 60.0, t0 + Duration::from_secs(4 * i));
+            step(&mut app, 40.0, t0 + Duration::from_secs(4 * i + 2));
+        }
+        assert!(app.alarms.list.len() < 500, "{}", app.alarms.list.len());
+        assert_eq!(app.alarms.open(), 1, "der Daueralarm läuft weiter");
+        let file = app.alarms.file.clone().unwrap();
+        app.stop_source();
+        // the new file has the lasting alarm with its real length
+        let text = std::fs::read_to_string(&file).unwrap();
+        let row = text.lines().find(|l| l.contains(";P1;")).unwrap();
+        assert!(row.contains(&format!(";{},0;", 4 * (MAX_ROWS + 49) + 2)), "{row}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn running_alarm_follows_a_new_name() {
+        let (mut app, dir) = alarm_app("alarm_name");
+        app.alarms.log = true;
+        app.undo.reset(app.snapshot());
+        let t0 = Instant::now();
+        step(&mut app, 60.0, t0);
+        app.tools[0].name = "Pumpe".into();
+        app.undo_mark();
+        step(&mut app, 60.0, t0 + Duration::from_secs(1));
+        let text = std::fs::read_to_string(app.alarms.file.as_ref().unwrap()).unwrap();
+        assert!(text.contains(";Pumpe;") && !text.contains("Lager"), "{text}");
+        // deleted while the alarm lasts: over at once, the row stays
+        let id = app.tools[0].id;
+        app.remove_tool(id);
+        app.alarm_tick(t0 + Duration::from_secs(2));
+        assert_eq!((app.alarms.open(), app.alarms.list.len()), (0, 1));
+        // brought back: a new alarm
+        app.undo_step(true);
+        step(&mut app, 60.0, t0 + Duration::from_secs(3));
+        assert_eq!((app.alarms.open(), app.alarms.list.len()), (1, 2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In an opened recording the times are those of the recording, at any playing speed.
+    #[test]
+    fn alarms_of_an_opened_recording_have_its_time() {
+        let (mut app, dir) = alarm_app("alarm_aufnahme");
+        let p = dir.join("a.tcraw");
+        let mut b = b"TCRAW001".to_vec();
+        for x in [64u32, 48, 0, 0] {
+            b.extend(x.to_le_bytes());
+        }
+        // one picture per second, hot from 2 s to 5 s
+        for s in 0..10 {
+            b.extend((s as f64 * 1000.0).to_le_bytes());
+            b.extend([if (2..=5).contains(&s) { 25000u16 } else { 19000 }; 64 * 48].iter().flat_map(|r| r.to_le_bytes()));
+        }
+        std::fs::write(&p, &b).unwrap();
+        app.open_paths(vec![p]);
+        app.file_origin = Some(chrono::Local::now() - chrono::Duration::days(3));
+        let ctx = app.egui_ctx.clone();
+        for i in 0..10 {
+            app.seek_playback(i);
+            app.process(&ctx);
+        }
+        assert_eq!((app.alarms.list.len(), app.alarms.open()), (1, 0));
+        let a = &app.alarms.list[0];
+        assert_eq!(a.seconds.round(), 3.0);
+        assert_eq!((a.began - app.file_origin.unwrap()).num_seconds(), 2);
+        // going back inside an alarm ends it instead of counting on
+        app.seek_playback(5);
+        app.process(&ctx);
+        assert_eq!(app.alarms.open(), 1);
+        app.seek_playback(2);
+        app.process(&ctx);
+        app.seek_playback(9);
+        app.process(&ctx);
+        assert!(app.alarms.open() == 0 && app.alarms.list.iter().all(|a| a.seconds <= 3.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Max, Mittel and Min of an area as (max, avg, min).
+    fn area_step(app: &mut ThermoApp, v: (f32, f32, f32), at: Instant) {
+        app.tools[0].reading = Reading { value: v.0, max: v.0, avg: v.1, min: v.2, ..Default::default() };
+        app.alarm_tick(at);
+    }
+
+    fn area_app(name: &str) -> (ThermoApp, PathBuf) {
+        let (mut app, dir) = alarm_app(name);
+        app.tools[0].shape = Shape::Area { x0: 10.0, y0: 10.0, x1: 20.0, y1: 20.0 };
+        app.tools[0].name = "Wand".into();
+        (app, dir)
+    }
+
+    #[test]
+    fn each_limit_watches_the_value_chosen_for_it() {
+        for (metric, name) in [(Metric::Max, "Max"), (Metric::Avg, "Mittel"), (Metric::Min, "Min")] {
+            for over in [true, false] {
+                let (mut app, dir) = area_app(&format!("kennwert_{name}_{over}"));
+                let t = &mut app.tools[0];
+                (t.hi_on, t.lo_on) = (over, !over);
+                (t.hi, t.lo) = (50.0, 50.0);
+                *if over { &mut t.hi_metric } else { &mut t.lo_metric } = metric;
+                let t0 = Instant::now();
+                // all values fine, except the ones that do not count
+                let (good, bad) = if over { (45.0, 57.0) } else { (57.0, 45.0) };
+                let set = |v: f32, others: f32| {
+                    let f = |m: Metric| if m == metric { v } else { others };
+                    (f(Metric::Max), f(Metric::Avg), f(Metric::Min))
+                };
+                area_step(&mut app, set(good, bad), t0);
+                assert_eq!(app.alarms.list.len(), 0, "{name} {over}");
+                area_step(&mut app, set(bad, good), t0 + Duration::from_secs(1));
+                assert_eq!(app.alarms.open(), 1, "{name} {over}");
+                let a = &app.alarms.list[0];
+                assert_eq!((a.over, a.peak), (over, 1.0 * bad));
+                assert_eq!(a.limit_text(TempUnit::Celsius), format!("{name} {} 50,0 °C", if over { "über" } else { "unter" }));
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn both_limits_can_be_exceeded_at_once() {
+        let (mut app, dir) = area_app("beide_grenzen");
+        app.alarms.log = true;
+        let t = &mut app.tools[0];
+        (t.lo_on, t.lo, t.lo_metric) = (true, 10.0, Metric::Min);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        area_step(&mut app, (60.0, 30.0, 5.0), at(0));
+        area_step(&mut app, (70.0, 30.0, 2.0), at(1));
+        assert_eq!(app.alarms.open(), 2);
+        // one ends after its pause, the other goes on
+        area_step(&mut app, (40.0, 30.0, 3.0), at(3));
+        assert_eq!(app.alarms.open(), 1);
+        // another value is chosen while the alarm lasts: a new alarm, no mixed peak
+        app.tools[0].lo_metric = Metric::Avg;
+        area_step(&mut app, (40.0, 8.0, 3.0), at(4));
+        assert_eq!((app.alarms.open(), app.alarms.list.len()), (1, 3));
+        let file = app.alarms.file.clone().unwrap();
+        app.stop_source();
+        let text = std::fs::read_to_string(file).unwrap();
+        for part in [";1,0;Wand;über;50,00;70,00;", ";3,0;Wand;Min unter;10,00;2,00;", ";0,0;Wand;Mittel unter;10,00;8,00;"] {
+            assert!(text.contains(part), "{part} fehlt: {text}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Limits set crosswise on the same value gave one alarm and still do.
+    #[test]
+    fn unchanged_settings_alarm_as_before() {
+        let (mut app, dir) = area_app("wie_bisher");
+        let t = &mut app.tools[0];
+        assert!(t.hi_metric == Metric::Max && t.lo_metric == Metric::Max, "Vorgabe");
+        (t.hi, t.lo_on, t.lo) = (20.0, true, 40.0);
+        let t0 = Instant::now();
+        area_step(&mut app, (30.0, 10.0, 5.0), t0);
+        assert_eq!((app.alarms.list.len(), app.alarms.list[0].over), (1, true));
+        area_step(&mut app, (15.0, 10.0, 5.0), t0 + Duration::from_millis(100));
+        assert_eq!((app.alarms.list.len(), app.alarms.open(), app.alarms.list[1].over), (2, 1, false), "die andere Seite beendet sofort");
+        // the minimum alone does not count
+        (app.tools[0].hi, app.tools[0].lo) = (50.0, 12.0);
+        area_step(&mut app, (15.0, 10.0, 5.0), t0 + Duration::from_secs(5));
+        assert_eq!(app.alarms.open(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -85,7 +85,10 @@ impl ThermoApp {
                 self.log(format!("Ausgabe gestartet: {} Bilder", total.div_ceil(step)));
                 self.export = Some(Export { out, next: 0, step, total, written: 0, unreadable: 0, back });
             }
-            Err(e) => self.alert(format!("Ausgabe nicht möglich: {e}")),
+            Err(e) => {
+                self.seek_playback(back);
+                self.alert(format!("Ausgabe nicht möglich: {e}"));
+            }
         }
     }
 
@@ -119,6 +122,7 @@ impl ThermoApp {
             x.unreadable += 1;
             return Ok(());
         };
+        self.frozen = false; // a stopped picture would otherwise be written again and again
         self.incoming_from_file(f);
         self.new_frame = false; // no photos or logs from exported pictures
         self.evaluate(true);
@@ -255,6 +259,30 @@ mod tests {
         app.start_export(true);
         app.stop_source();
         assert!(app.export.is_none() && app.notice.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopped_picture_does_not_stop_the_export() {
+        let (mut app, _cmds, dir) = test_app("ausgabe_standbild");
+        let raw = dir.join("a.tcraw");
+        let mut w = RawWriter::create(raw.clone(), 64, 48).unwrap();
+        for i in 0..3u16 {
+            w.push(&ThermalFrame { w: 64, h: 48, raw: vec![19000 + i * 300; 64 * 48] }).unwrap();
+        }
+        w.finish().unwrap();
+        app.open_paths(vec![raw]);
+        let ctx = app.egui_ctx.clone();
+        app.process(&ctx);
+        (app.range_mode, app.cap_info) = (RangeMode::Manual, false);
+        app.set_frozen(true);
+        app.start_export(false);
+        while app.export.is_some() {
+            app.export_tick(&ctx);
+        }
+        let folder = std::fs::read_dir(dir.join("aufnahmen")).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+        let png = |n: u32| std::fs::read(folder.join(format!("bild_{n:06}.png"))).unwrap();
+        assert!(png(1) != png(2) && png(2) != png(3), "jedes Bild der Aufnahme, nicht dreimal dasselbe");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
