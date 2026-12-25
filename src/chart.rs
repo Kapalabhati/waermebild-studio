@@ -11,6 +11,31 @@ pub struct Series {
     pub color: Color32,
     pub values: Vec<f32>,
     pub visible: bool,
+    /// Values are temperature differences.
+    pub diff: bool,
+    /// The tool was deleted; its curve is kept hidden in case the deletion is undone.
+    pub gone: bool,
+}
+
+impl Series {
+    pub fn shown(&self) -> bool {
+        self.visible && !self.gone
+    }
+    /// Value in the display unit.
+    pub fn conv(&self, unit: TempUnit, v: f32) -> f32 {
+        if self.diff {
+            unit.from_diff(v)
+        } else {
+            unit.from_c(v)
+        }
+    }
+    pub fn unit(&self, unit: TempUnit) -> &'static str {
+        if self.diff {
+            unit.diff_label()
+        } else {
+            unit.label()
+        }
+    }
 }
 
 /// Columns of samples sharing one time axis (seconds since the app started).
@@ -24,10 +49,11 @@ impl History {
         Self { times: Vec::new(), series: Vec::new() }
     }
 
-    pub fn ensure(&mut self, key: u64, name: &str, color: Color32) {
+    pub fn ensure(&mut self, key: u64, name: &str, color: Color32, diff: bool) {
         if let Some(s) = self.series.iter_mut().find(|s| s.key == key) {
             s.name = name.to_string();
             s.color = color;
+            s.gone = false;
             return;
         }
         self.series.push(Series {
@@ -36,11 +62,27 @@ impl History {
             color,
             values: vec![f32::NAN; self.times.len()],
             visible: true,
+            diff,
+            gone: false,
         });
     }
 
     pub fn remove(&mut self, key: u64) {
         self.series.retain(|s| s.key != key);
+    }
+
+    /// Hides the curve of a deleted tool; the oldest hidden ones are dropped at some point.
+    pub fn hide(&mut self, key: u64) {
+        if let Some(s) = self.series.iter_mut().find(|s| s.key == key) {
+            s.gone = true;
+        }
+        const KEEP: usize = 60;
+        let mut extra = self.series.iter().filter(|s| s.gone).count().saturating_sub(KEEP);
+        self.series.retain(|s| {
+            let drop = s.gone && extra > 0;
+            extra -= drop as usize;
+            !drop
+        });
     }
 
     /// Add one sample; `values` holds (series key, value). Missing series get NaN.
@@ -61,13 +103,14 @@ impl History {
 
     pub fn clear(&mut self) {
         self.times.clear();
+        self.series.retain(|s| !s.gone);
         for s in &mut self.series {
             s.values.clear();
         }
     }
 }
 
-fn nice_step(range: f64, target: f64) -> f64 {
+pub fn nice_step(range: f64, target: f64) -> f64 {
     let raw = (range / target).max(1e-9);
     let mag = 10f64.powf(raw.log10().floor());
     let n = raw / mag;
@@ -83,7 +126,7 @@ fn nice_step(range: f64, target: f64) -> f64 {
     f * mag
 }
 
-fn fmt_time(secs: f64, span: f64) -> String {
+pub fn fmt_time(secs: f64, span: f64) -> String {
     let s = secs.max(0.0);
     let h = (s / 3600.0).floor();
     let m = ((s - h * 3600.0) / 60.0).floor();
@@ -97,52 +140,109 @@ fn fmt_time(secs: f64, span: f64) -> String {
     }
 }
 
-/// Draw the chart for the last `window` seconds (0 = everything) ending at `now`.
-/// `cursor` marks a time (the picture shown of an opened file); returns the time
-/// clicked in the chart, if any.
+/// Samples from `from` to `to`, plus one on each side so lines reach the edge.
+fn span_index(times: &[f64], from: f64, to: f64) -> (usize, usize) {
+    let a = times.partition_point(|t| *t < from).saturating_sub(1);
+    let b = (times.partition_point(|t| *t <= to) + 1).min(times.len());
+    (a, b.max(a))
+}
+
+/// Lowest and highest visible value in the display unit, with some room.
+pub fn value_range(hist: &History, from: f64, to: f64, unit: TempUnit) -> Option<(f64, f64)> {
+    let (a, b) = (hist.times.partition_point(|t| *t < from), hist.times.partition_point(|t| *t <= to));
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for s in hist.series.iter().filter(|s| s.shown()) {
+        for v in s.values.iter().take(b).skip(a).filter(|v| v.is_finite()) {
+            let u = s.conv(unit, *v);
+            lo = lo.min(u);
+            hi = hi.max(u);
+        }
+    }
+    let pad = ((hi - lo) * 0.08).max(0.5);
+    (lo <= hi).then_some(((lo - pad) as f64, (hi + pad) as f64))
+}
+
+/// Which samples to draw on `columns` pixels: with many samples the lowest and highest of
+/// every column, so short peaks stay visible. Gaps (no value) are kept.
+pub fn visible_points(times: &[f64], values: &[f32], from: f64, to: f64, columns: usize) -> Vec<usize> {
+    let (a, b) = span_index(times, from, to);
+    let b = b.min(values.len());
+    let n = b.saturating_sub(a);
+    let columns = columns.max(1);
+    if n <= columns * 2 {
+        return (a..b).collect();
+    }
+    let mut out = Vec::with_capacity(columns * 3);
+    for c in 0..columns {
+        let (i, j) = (a + n * c / columns, a + n * (c + 1) / columns);
+        let ok = || (i..j).filter(|k| values[*k].is_finite());
+        let lo = ok().min_by(|x, y| values[*x].total_cmp(&values[*y]));
+        let hi = ok().max_by(|x, y| values[*x].total_cmp(&values[*y]));
+        let gap = (i..j).find(|k| !values[*k].is_finite());
+        let mut keep: Vec<usize> = [lo, hi, gap].into_iter().flatten().collect();
+        keep.sort_unstable();
+        keep.dedup();
+        out.extend(keep);
+    }
+    out
+}
+
+/// Shortest time span that can be shown.
+const MIN_SPAN: f64 = 0.5;
+
+/// Time range after zooming by `factor` (< 1 = closer) around `at`; `None` = everything again.
+pub fn zoomed(range: (f64, f64), at: f64, factor: f64, full: (f64, f64)) -> Option<(f64, f64)> {
+    let span = ((range.1 - range.0) * factor).max(MIN_SPAN);
+    if span >= full.1 - full.0 {
+        return None;
+    }
+    let f = ((at - range.0) / (range.1 - range.0).max(1e-9)).clamp(0.0, 1.0);
+    Some(inside((at - f * span, at + (1.0 - f) * span), full))
+}
+
+/// Moves a range so that it lies within `full`.
+fn inside(r: (f64, f64), full: (f64, f64)) -> (f64, f64) {
+    let shift = if r.0 < full.0 {
+        full.0 - r.0
+    } else if r.1 > full.1 {
+        full.1 - r.1
+    } else {
+        0.0
+    };
+    (r.0 + shift, r.1 + shift)
+}
+
+/// What the user did in the chart.
+#[derive(Default)]
+pub struct ChartAction {
+    /// time clicked in the curve of an opened file
+    pub seek: Option<f64>,
+    /// new time range; `Some(None)` = back to the normal view
+    pub zoom: Option<Option<(f64, f64)>>,
+}
+
+/// Draws the curves between the two times of `range`; `zoomed_in`: the range was chosen by
+/// the user. `cursor` marks the picture shown of an opened file.
 pub fn draw_chart(
     ui: &mut egui::Ui,
     hist: &History,
-    now: f64,
-    window: f64,
+    range: (f64, f64),
+    zoomed_in: bool,
     unit: TempUnit,
     start_label: f64,
     cursor: Option<f64>,
-) -> Option<f64> {
+) -> ChartAction {
     let size = ui.available_size();
-    let sense = if cursor.is_some() { Sense::click_and_drag() } else { Sense::hover() };
-    let (resp, painter) = ui.allocate_painter(Vec2::new(size.x, size.y.max(80.0)), sense);
+    let mut action = ChartAction::default();
+    let (resp, painter) = ui.allocate_painter(Vec2::new(size.x, size.y.max(80.0)), Sense::click_and_drag());
     let full = resp.rect;
     painter.rect_filled(full, 4.0, Color32::from_rgb(18, 20, 26));
     let plot = Rect::from_min_max(full.min + Vec2::new(52.0, 8.0), full.max - Vec2::new(12.0, 22.0));
     if plot.width() < 40.0 || plot.height() < 20.0 {
-        return None;
+        return action;
     }
-    let t_max = now;
-    let t_min = if window > 0.0 {
-        t_max - window
-    } else {
-        hist.times.first().copied().unwrap_or(0.0).min(t_max - 10.0)
-    };
-    let start = hist.times.partition_point(|t| *t < t_min);
-    // y range from visible data
-    let mut lo = f32::MAX;
-    let mut hi = f32::MIN;
-    for s in hist.series.iter().filter(|s| s.visible) {
-        for v in &s.values[start.min(s.values.len())..] {
-            if v.is_finite() {
-                let u = unit.from_c(*v);
-                lo = lo.min(u);
-                hi = hi.max(u);
-            }
-        }
-    }
-    if lo > hi {
-        lo = unit.from_c(15.0);
-        hi = unit.from_c(35.0);
-    }
-    let pad = ((hi - lo) * 0.08).max(0.5);
-    let (y0, y1) = ((lo - pad) as f64, (hi + pad) as f64);
+    let (t_min, t_max) = range;
+    let (y0, y1) = value_range(hist, t_min, t_max, unit).unwrap_or((unit.from_c(15.0) as f64, unit.from_c(35.0) as f64));
     let to_screen = |t: f64, v: f64| -> Pos2 {
         Pos2::new(
             plot.left() + ((t - t_min) / (t_max - t_min).max(1e-6)) as f32 * plot.width(),
@@ -178,23 +278,19 @@ pub fn draw_chart(
         tx += xs;
     }
     painter.rect_stroke(plot, 0.0, Stroke::new(1.0, Color32::from_rgb(60, 64, 76)), StrokeKind::Inside);
-    // series (decimated to about one point per pixel column)
-    let n = hist.times.len().saturating_sub(start);
-    let step = (n as f32 / plot.width().max(1.0) / 2.0).floor().max(1.0) as usize;
+    // series
     let clip = painter.with_clip_rect(plot);
-    for s in hist.series.iter().filter(|s| s.visible) {
+    for s in hist.series.iter().filter(|s| s.shown()) {
         let mut pts: Vec<Pos2> = Vec::new();
-        let mut i = start;
-        while i < hist.times.len() && i < s.values.len() {
+        for i in visible_points(&hist.times, &s.values, t_min, t_max, plot.width() as usize) {
             let v = s.values[i];
             if v.is_finite() {
-                pts.push(to_screen(hist.times[i], unit.from_c(v) as f64));
+                pts.push(to_screen(hist.times[i], s.conv(unit, v) as f64));
             } else if pts.len() > 1 {
                 clip.line(std::mem::take(&mut pts), Stroke::new(1.6, s.color));
             } else {
                 pts.clear();
             }
-            i += step;
         }
         if pts.len() > 1 {
             clip.line(pts, Stroke::new(1.6, s.color));
@@ -207,11 +303,20 @@ pub fn draw_chart(
             painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(2.0, Color32::from_rgb(255, 138, 31)));
         }
     }
-    let mut clicked = None;
-    if cursor.is_some() && (resp.clicked() || resp.dragged()) {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let f = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
-            clicked = Some(t_min + f * (t_max - t_min));
+    let time_at = |x: f32| t_min + ((x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64 * (t_max - t_min);
+    let everything = (hist.times.first().copied().unwrap_or(0.0).min(t_min), hist.times.last().copied().unwrap_or(0.0).max(t_max));
+    if resp.double_clicked() {
+        action.zoom = Some(None);
+    } else if zoomed_in && resp.dragged() {
+        let dt = resp.drag_delta().x as f64 / plot.width() as f64 * (t_max - t_min);
+        action.zoom = Some(Some(inside((t_min - dt, t_max - dt), everything)));
+    } else if cursor.is_some() && (resp.clicked() || resp.dragged()) {
+        action.seek = resp.interact_pointer_pos().map(|p| time_at(p.x));
+    }
+    if let Some(p) = resp.hover_pos().filter(|_| !hist.times.is_empty()) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta().y);
+        if wheel != 0.0 {
+            action.zoom = Some(zoomed(range, time_at(p.x), (-wheel as f64 * 0.004).exp(), everything));
         }
     }
     // hover readout
@@ -223,11 +328,11 @@ pub fn draw_chart(
             let px = to_screen(tt, y0).x;
             painter.line_segment([Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())], Stroke::new(1.0, Color32::from_white_alpha(90)));
             let mut lines = vec![format!("t = {}", fmt_time(tt - start_label, 1000.0))];
-            for s in hist.series.iter().filter(|s| s.visible) {
+            for s in hist.series.iter().filter(|s| s.shown()) {
                 if let Some(v) = s.values.get(idx) {
                     if v.is_finite() {
-                        clip.circle_filled(to_screen(tt, unit.from_c(*v) as f64), 3.0, s.color);
-                        lines.push(format!("{}: {} {}", s.name, fmt_num(unit.from_c(*v), 1), unit.label()));
+                        clip.circle_filled(to_screen(tt, s.conv(unit, *v) as f64), 3.0, s.color);
+                        lines.push(format!("{}: {} {}", s.name, fmt_num(s.conv(unit, *v), 1), s.unit(unit)));
                     }
                 }
             }
@@ -247,5 +352,92 @@ pub fn draw_chart(
     if hist.times.is_empty() {
         painter.text(plot.center(), Align2::CENTER_CENTER, "Noch keine Messwerte", FontId::proportional(14.0), label_c);
     }
-    clicked
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_peaks_and_gaps_stay_visible() {
+        let times: Vec<f64> = (0..100_000).map(|i| i as f64 * 0.1).collect();
+        let mut values = vec![20.0f32; times.len()];
+        values[54_321] = 90.0;
+        values[77_777] = -5.0;
+        values[30_000] = f32::NAN;
+        let p = visible_points(&times, &values, 0.0, 1e9, 800);
+        assert!(p.len() <= 2400);
+        for i in [54_321, 77_777, 30_000] {
+            assert!(p.contains(&i), "{i} fehlt");
+        }
+        assert!(p.windows(2).all(|w| w[0] < w[1]));
+        // zoomed in: every sample, one more on each side
+        assert_eq!(visible_points(&times, &values, 10.0, 11.0, 800), (99..=111).collect::<Vec<_>>());
+        assert!(visible_points(&[], &[], 0.0, 1.0, 800).is_empty());
+    }
+
+    #[test]
+    fn zoom_keeps_the_time_under_the_pointer() {
+        let full = (0.0, 1000.0);
+        let r = zoomed(full, 250.0, 0.5, full).unwrap();
+        assert!((r.0 - 125.0).abs() < 1e-9 && (r.1 - 625.0).abs() < 1e-9);
+        let near_end = zoomed(r, 625.0, 1.5, full).unwrap();
+        assert!(near_end.0 >= 0.0 && near_end.1 <= 1000.0);
+        assert!(zoomed(r, 300.0, 5.0, full).is_none(), "ganz herausgezoomt");
+        let tiny = zoomed((5.0, 5.6), 5.3, 0.01, full).unwrap();
+        assert!((tiny.1 - tiny.0 - MIN_SPAN).abs() < 1e-9);
+        assert_eq!(inside((-5.0, 5.0), full), (0.0, 10.0));
+    }
+
+    #[test]
+    fn wheel_and_double_click_in_the_window() {
+        let mut h = History::new();
+        h.ensure(1, "a", Color32::WHITE, false);
+        for i in 0..200 {
+            h.push(i as f64, &[(1, 20.0)]);
+        }
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 300.0));
+        let pos = Pos2::new(300.0, 150.0);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>, range: (f64, f64), zoomed_in: bool| {
+            time += 0.05;
+            let mut act = ChartAction::default();
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| act = draw_chart(ui, &h, range, zoomed_in, TempUnit::Celsius, 0.0, Some(5.0)));
+            });
+            act
+        };
+        let full = (0.0, 199.0);
+        run(vec![egui::Event::PointerMoved(pos)], full, false);
+        let mut zoom = None;
+        for i in 0..5 {
+            let ev = if i == 0 { vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, 60.0), phase: egui::TouchPhase::Move, modifiers: Default::default() }] } else { vec![] };
+            zoom = zoom.or(run(ev, full, false).zoom);
+        }
+        let (a, b) = zoom.flatten().expect("vergrößert");
+        assert!(a > 0.0 && b < 199.0 && b - a < 199.0);
+        // a click jumps to the picture, a second one right after it shows everything again
+        run(vec![button(true)], (a, b), true);
+        let click = run(vec![button(false)], (a, b), true);
+        assert!(click.seek.is_some_and(|t| t > a && t < b));
+        run(vec![button(true)], (a, b), true);
+        assert_eq!(run(vec![button(false)], (a, b), true).zoom, Some(None));
+    }
+
+    #[test]
+    fn y_range_uses_only_what_is_visible() {
+        let mut h = History::new();
+        h.ensure(1, "a", Color32::WHITE, false);
+        for i in 0..100 {
+            h.push(i as f64, &[(1, if i == 80 { 500.0 } else { 20.0 })]);
+        }
+        let (_, hi) = value_range(&h, 0.0, 70.0, TempUnit::Celsius).unwrap();
+        assert!(hi < 21.0);
+        let (_, hi) = value_range(&h, 0.0, 99.0, TempUnit::Celsius).unwrap();
+        assert!(hi > 500.0);
+        assert!(value_range(&h, 200.0, 300.0, TempUnit::Celsius).is_none());
+    }
 }

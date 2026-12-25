@@ -1,8 +1,8 @@
 # Wärmebild-Studio – Funktionsumfang
 
-Stand: Dezember 2026, Version 0.6.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
+Stand: Dezember 2026, nach Version 0.6.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**61 Funktionen: 40 vorhanden, 6 teilweise, 15 offen.**
+**61 Funktionen: 58 vorhanden, 3 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -18,20 +18,20 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Demo-Szene ohne Kamera | Vorhanden | `sim.rs` |
 | 8 Farbpaletten | Vorhanden | |
 | Automatischer und fester Temperaturbereich | Vorhanden | |
-| Isotherme | Teilweise | nur „alles über“; kein Bereich von–bis, kein „alles unter“ |
+| Isotherme | Vorhanden | über, unter oder zwischen zwei Temperaturen |
 | Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
-| Standbild | Vorhanden | Rohdaten-Aufzeichnung läuft weiter; Alarme pausieren |
-| Einheiten °C, °F, K | Teilweise | Alarmgrenzen und Emissionswerte werden immer in °C eingegeben |
+| Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
+| Einheiten °C, °F, K | Vorhanden | auch bei Alarmgrenzen, Isotherme und Emissionswerten; die Fernsteuerungs-Seite nimmt Grenzen in °C an |
 
 ## Temperaturberechnung
 
 | Funktion | Status | Hinweis |
 |---|---|---|
 | Emissionsgrad mit Materialliste | Vorhanden | 25 Einträge |
-| Eigene Materialien anlegen | Offen | |
+| Eigene Materialien anlegen | Vorhanden | Reiter „Emission“ |
 | Reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset | Vorhanden | Luftweg als Näherung für 8–14 µm |
-| Emissionsgrad je Messwerkzeug | Offen | bisher ein Wert für das ganze Bild |
-| Tests der Berechnung | Vorhanden | Vergleich mit unabhängig gerechnetem Strahlungsmodell |
+| Emissionsgrad je Messwerkzeug | Vorhanden | „eigenes ε“ in der Werkzeugkarte |
+| Tests der Berechnung | Vorhanden | unabhängig gerechnetes Strahlungsmodell; Vergleichswerte aus 0.6.0; Anzeige, Verlauf, CSV, Webseite, Bericht und CAN zeigen dieselbe Zahl |
 
 ## Messen
 
@@ -41,14 +41,14 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Messlinien mit Profil | Vorhanden | Profil im Fenster „Auswertung“ |
 | Messbereiche Rechteck, Kreis, Polygon | Vorhanden | |
 | Max, Mittel, Min je Linie/Bereich | Vorhanden | |
-| Obergrenze von 16 Werkzeugen | Teilweise | ohne Hinweis beim Erreichen; die Fernsteuerung prüft sie nicht |
-| Differenz zwischen zwei Messwerkzeugen (ΔT) | Offen | |
-| Größe eines vorhandenen Werkzeugs ändern | Offen | nur verschieben oder neu zeichnen |
-| Rückgängig | Offen | gelöschte Werkzeuge sind weg |
+| Obergrenze von 16 Werkzeugen | Vorhanden | mit Hinweis; gilt auch für die Fernsteuerung |
+| Differenz zwischen zwei Messwerkzeugen (ΔT) | Vorhanden | mit Verlauf, Alarm, CSV und CAN |
+| Größe eines vorhandenen Werkzeugs ändern | Vorhanden | Griffe am angeklickten Werkzeug |
+| Rückgängig und Wiederherstellen | Vorhanden | 100 Schritte für Messwerkzeuge und Emissionswerte |
 | Alarmgrenzen oben/unten je Werkzeug | Vorhanden | sichtbar im Bild und unter „Ereignisse“ |
-| Alarmton | Offen | |
-| Alarmprotokoll als Datei | Offen | Ereignisse stehen nur im Fenster (letzte 300) |
-| Foto bei Alarm | Offen | |
+| Alarmton | Teilweise | umgesetzt, abschaltbar und quittierbar; am Lautsprecher noch nicht geprüft |
+| Alarmprotokoll als Datei | Vorhanden | `alarm.rs`: eine Zeile je Alarm mit Dauer und Spitzenwert |
+| Foto bei Alarm | Vorhanden | höchstens alle 10 Sekunden eines |
 
 ## Temperaturverlauf
 
@@ -57,7 +57,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Kurven mehrerer Messwerkzeuge gleichzeitig | Vorhanden | bis 400 000 Werte je Kurve |
 | Zeitfenster, Anhalten, Ablesen mit der Maus | Vorhanden | |
 | Export als CSV | Vorhanden | Millisekunden, deutsches Excel wählbar |
-| In die Kurve hineinzoomen | Offen | nur feste Zeitfenster |
+| In die Kurve hineinzoomen | Vorhanden | Mausrad, Ziehen, Doppelklick; kurze Spitzen bleiben sichtbar |
 | Fortlaufendes Protokoll in eine Datei | Vorhanden | |
 
 ## Aufnehmen
@@ -69,7 +69,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Intervall-Fotos | Vorhanden | eigener Ordner je Serie |
 | Video (AVI/MJPEG) mit Messwert-CSV | Vorhanden | Teilung vor 2 GB |
 | Rohdaten-Aufzeichnung | Vorhanden | `.tcraw` |
-| Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Offen | beim Öffnen gelten die aktuellen Einstellungen |
+| Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Vorhanden | Begleitdatei `.tcraw.txt`; ältere Aufnahmen bleiben lesbar |
 
 ## Datensicherheit
 
@@ -82,7 +82,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Unterbrochene Videos beim nächsten Start ergänzen | Vorhanden | `recovery.rs` |
 | Beschädigte Rohdaten, Serien und Tabellen lesen | Vorhanden | so weit wie möglich |
 | Einstellungen und Messwerkzeuge merken | Vorhanden | `settings.rs` |
-| Mehrere benannte Messvorlagen | Offen | |
+| Mehrere benannte Messvorlagen | Vorhanden | Reiter „Messwerte“ |
 
 ## Auswerten
 
@@ -92,9 +92,9 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Emissionswerte nachträglich ändern | Vorhanden | |
 | Verlauf über die ganze Aufnahme | Vorhanden | bei langen Aufnahmen bis zu 5000–10 000 Stützstellen |
 | Bereichsanalyse und Histogramm | Vorhanden | alle Bereichsformen |
-| Zwei Aufnahmen vergleichen (Differenzbild) | Offen | |
-| Messbericht (HTML oder PDF) | Offen | |
-| Aufnahme als Video oder Bilder ausgeben | Teilweise | über Wiedergabe mit laufender Video-Aufnahme |
+| Zwei Aufnahmen vergleichen (Differenzbild) | Vorhanden | `compare.rs`; auch mit einem gemerkten Bild |
+| Messbericht | Vorhanden | `report.rs`: eine HTML-Datei, druckbar (auch als PDF) |
+| Aufnahme als Video oder Bilder ausgeben | Vorhanden | `export.rs`: jedes Bild, Uhrzeit der Aufnahme |
 
 ## Schnittstellen
 
@@ -109,5 +109,5 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Funktion | Status | Hinweis |
 |---|---|---|
 | Kurzhinweise an Schaltflächen und im Bild | Vorhanden | |
-| Tastenkürzel für Foto, Video, Standbild | Offen | |
-| Hilfe im Programm | Offen | bisher nur das Handbuch |
+| Tastenkürzel | Vorhanden | Übersicht mit F1 |
+| Hilfe im Programm | Vorhanden | F1 oder ❓ |

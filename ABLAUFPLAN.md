@@ -20,23 +20,26 @@ Legende: ✅ erledigt · 🟡 teilweise · ⬜ offen
 | Schritt | | Aufgabe | Umsetzung | Prüfung | Aufwand |
 |---|---|---|---|---|---|
 | S05 | ✅ | Einstellungen und Messwerkzeuge merken | `settings.rs`: lesbare Textdatei, einzelne kaputte Zeilen werden übergangen; Zurücksetzen im Reiter „Aufnahme“ | Test: Neustart liefert denselben Stand, Passwort steht nicht in der Datei | mittel |
-| S06 | ⬜ | Alarmprotokoll | Beginn, Ende und Spitzenwert jedes Alarms in `check_alarms` sammeln und als CSV neben dem Temperatur-Protokoll schreiben; dazu Alarmton und wahlweise ein Foto | Test: Verlauf über und unter der Grenze ergibt genau eine Zeile mit richtigem Spitzenwert | mittel |
-| S07 | ⬜ | Emissionswerte und Messwerkzeuge mit der Aufnahme speichern | Begleitdatei neben `.tcraw` im Format von `settings.rs`; beim Öffnen anbieten. Das Format `.tcraw` bleibt unverändert | Test: Aufnahme mit anderen Einstellungen öffnen, gleiche Temperaturen wie bei der Aufnahme | mittel |
-| S08 | ⬜ | Messbericht | Neues Modul `report.rs`: eine HTML-Datei mit eingebettetem Bild, Messwerten, Verlauf, Emissionswerten und Notizfeld, druckbar aus dem Browser | Datei ohne Internet vollständig; Zahlen gleich der Anzeige | mittel |
-| S09 | ⬜ | Zwei Aufnahmen vergleichen | Zweite Datei als Bezug laden (`FrameStore`), Differenzbild mit eigener Palette um 0 K, Werkzeuge zeigen A, B und Differenz | Test: Aufnahme gegen sich selbst ergibt überall 0 K | groß |
-| S10 | ⬜ | Differenz zweier Messwerkzeuge | Neue Werkzeugart „ΔT“ mit zwei Verweisen; Verlauf, Alarm und CSV wie bei Punkten | Test mit bekanntem Temperaturverlauf | mittel |
-| S11 | ⬜ | Alarme auch bei Standbild | In `incoming` hinter dem Standbild weiter messen, nur die Anzeige anhalten | Test: Grenzwert während des Standbilds löst Alarm aus | mittel |
+| S06 | 🟡 | Alarmprotokoll | `app/alarm.rs`: eine CSV-Zeile je Alarm mit Beginn, Ende, Grenze und Spitzenwert, sofort und laufend gesichert; Alarmton mit „Ton aus“, Foto höchstens alle 10 s | Tests zu Zeilenzahl, Dauer, Spitzenwert, Schreibfehler und Wiederholung des Tons; Hörprobe am PC steht aus (S21) | mittel |
+| S07 | ✅ | Emissionswerte und Messwerkzeuge mit der Aufnahme speichern | `app/session.rs`: Begleitdatei `.tcraw.txt` beim Start und Ende der Aufzeichnung; beim Öffnen „Übernehmen“ oder „Aktuelle behalten“. `.tcraw` unverändert | Test: gleiche Temperaturen wie bei der Aufnahme; ohne oder mit kaputter Begleitdatei öffnet die Aufnahme wie bisher | mittel |
+| S08 | ✅ | Messbericht | `app/report.rs`: eine HTML-Datei mit Bild, Werten, Grenzen, Verlauf, Alarmen, Einstellungen und Bemerkungen | Test: gleiche Zahlen wie die Anzeige, keine Verweise nach außen; im Browser angesehen und als PDF gedruckt | mittel |
+| S09 | ✅ | Zwei Aufnahmen vergleichen | `app/compare.rs`: gezeigtes Bild minus Vergleichsaufnahme oder gemerktes Bild, eigenes Fenster mit Palette um 0 K; speichern als Bild und Tabelle | Test: Bild gegen sich selbst ergibt überall 0 K; Werkzeuge zeigen beide Werte und die Differenz | groß |
+| S10 | ✅ | Differenz zweier Messwerkzeuge | Werkzeugart „Differenz“ mit zwei Verweisen; alle Messwerte entstehen in `measure_tools` | Test: Differenz der Hauptwerte, ohne Nullpunkt-Versatz in °F | mittel |
+| S11 | ✅ | Alarme auch bei Standbild | Gemessen wird immer live; das Fenster tauscht für die Anzeige das angehaltene Bild ein | Test: Grenzwert während des Standbilds löst Alarm aus, die Anzeige bleibt stehen | mittel |
 
 ## Phase C – Komfort
 
 | Schritt | | Aufgabe | Umsetzung | Prüfung | Aufwand |
 |---|---|---|---|---|---|
-| S12 | ⬜ | Bedienhilfen | Tastenkürzel (Foto, Video, Standbild, Entf), Hilfe-Fenster mit Übersicht; Hinweis bei 16 Werkzeugen, gleiche Grenze in der Fernsteuerung | Kürzel wirken nicht beim Tippen in Textfeldern | klein |
-| S13 | ⬜ | Werkzeuge bearbeiten und Rückgängig | Anfasser an Ecken und Rand in `image_view`; Stapel früherer Werkzeuglisten | Test: Löschen und Rückgängig stellt Werkzeug und Kurve her | mittel |
-| S14 | ⬜ | Verlauf vergrößern | Mausrad und Ziehen in `chart.rs`, Doppelklick zurück | Ablesewerte gleich dem CSV-Export | mittel |
-| S15 | ⬜ | Messvorlagen und eigene Materialien | Benannte Sätze aus Werkzeugen und Emissionswerten, eigene Materialzeilen in `settings.rs` | Vorlage nach Neustart unverändert | mittel |
-| S16 | ⬜ | Emissionsgrad je Messwerkzeug | Eigene Umrechnungstabelle je Werkzeug, Auswahl in der Werkzeugkarte | Test: gleiches Bild, zwei Werkzeuge, zwei richtige Werte | mittel |
-| S17 | ⬜ | Isotherme mit Bereich, Eingaben in der gewählten Einheit | „über“, „unter“, „zwischen“ in `process`; Eingabefelder rechnen über `TempUnit` um | Test der Umrechnung in beide Richtungen | klein |
+| S12 | ✅ | Bedienhilfen | `app/help.rs`: Tastenkürzel, Hilfe-Fenster; Hinweis bei 16 Werkzeugen, auch in der Fernsteuerung | Tests: Kürzel wirken, aber nicht beim Tippen in Textfeldern | klein |
+| S13 | ✅ | Werkzeuge bearbeiten und Rückgängig | `app/edit.rs`: Griffe am angeklickten Werkzeug, Rückgängig und Wiederherstellen für Werkzeuge und Emissionswerte | Test: Löschen und Rückgängig stellt Werkzeug und Kurve her | mittel |
+| S14 | ✅ | Verlauf vergrößern | `chart.rs`: Mausrad, Ziehen, Doppelklick; je Pixelspalte kleinster und größter Wert | Tests: Zeit unter dem Mauszeiger bleibt stehen, einzelne Spitzen verschwinden nicht | mittel |
+| S15 | ✅ | Messvorlagen und eigene Materialien | `app/session.rs`: Vorlagen als Textdateien im Einstellungsordner, eigene Materialien in der Einstellungsdatei | Test: nach Neustart unverändert | mittel |
+| S16 | ✅ | Emissionsgrad je Messwerkzeug | Eigene Umrechnungstabelle je Emissionsgrad (`LutCache`), „eigenes ε“ in der Werkzeugkarte | Test: gleicher Wert wie das ganze Bild mit diesem Emissionsgrad | mittel |
+| S17 | ✅ | Isotherme mit Bereich, Eingaben in der gewählten Einheit | `IsoMode` über/unter/zwischen; Eingabefelder rechnen über `TempUnit` um | Tests der Umrechnung in beide Richtungen und der gefärbten Pixel | klein |
+| S22 | ✅ | Aufnahme als Video oder Bilder ausgeben | `app/export.rs`: jedes Bild der geöffneten Aufnahme mit den jetzigen Einstellungen, Uhrzeit der Aufnahme im Bild | Test: Bildzahl und Geschwindigkeit im Video, Abbruch hinterlässt lesbare Dateien | mittel |
+| S23 | ⬜ | Differenzen auf eigener Achse | Kurven in K im Verlauf rechts mit eigener Skala | Kleine Differenzen neben hohen Temperaturen ablesbar | klein |
+| S24 | ⬜ | Alarmgrenze wählbar auf Max, Mittel oder Min | Bisher zählt bei Bereichen immer das Maximum, auch für „Alarm <“ | Test je Kennwert | klein |
 
 ## Phase D – braucht Geräte, Messungen oder eine Entscheidung
 
@@ -45,3 +48,12 @@ Legende: ✅ erledigt · 🟡 teilweise · ⬜ offen
 | S18 | ⬜ | Wiederverbinden am Gerät prüfen | Kamera bei laufender Aufnahme abziehen und wieder anstecken, mit beiden Anschlussarten | Aufnahme läuft in derselben Datei weiter | klein |
 | S19 | ⬜ | Genauigkeit gegen ein Vergleichsthermometer prüfen | Messreihe bei mehreren Temperaturen und Emissionsgraden | Abweichungen im Handbuch angegeben | mittel |
 | S20 | ⬜ | Verschlüsselte Fernsteuerung | Entscheidung über Zertifikate nötig; bis dahin nur in vertrauenswürdigen Netzen | Anmeldung über HTTPS | groß |
+| S21 | ⬜ | Alarmton anhören | „Ton testen“ im Reiter „Messwerte“, dann einen echten Alarm auslösen | Ton hörbar, wiederholt sich, „Ton aus“ wirkt | klein |
+
+## Prüfliste für die Arbeit am Gerät
+
+- **Kamera (S18):** bei laufender Rohdaten- und Video-Aufnahme abziehen und wieder anstecken, einmal je Anschlussart.
+- **Genauigkeit (S19):** ε 0,95-Klebeband auf eine Fläche kleben und gegen ein Kontaktthermometer messen; danach dieselbe Fläche ohne Band mit „eigenes ε“ abgleichen.
+- **Alarmton (S21):** „Ton testen“ drücken; Grenze an einem Messpunkt überschreiten.
+- **Standbild:** anhalten, dann einen Messpunkt erwärmen; Alarm und Verlauf müssen weiterlaufen.
+- **CAN:** Werkzeugart „Differenz“ im exportierten DBC und im Messsystem ansehen (Einheit K).

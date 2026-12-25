@@ -133,7 +133,9 @@
       <div class="row">von <input type="number" step="0.5" data-key="von"> bis <input type="number" step="0.5" data-key="bis"> °C</div>
       <div class="row"><button id="b_bereich">Aktuellen Bereich übernehmen</button></div>
       <h3>Isotherme</h3>
-      <div class="row"><label><input type="checkbox" data-key="iso"> Alles über</label> <input type="number" step="0.5" data-key="iso_ab"> °C</div>
+      <div class="row"><label><input type="checkbox" data-key="iso"></label>
+        <select data-key="iso_art"><option value="über">alles über</option><option value="unter">alles unter</option><option value="zwischen">zwischen</option></select></div>
+      <div class="row">ab <input type="number" step="0.5" data-key="iso_ab"> bis <input type="number" step="0.5" data-key="iso_bis"> °C</div>
       <h3>Markierungen</h3>
       <div class="row">
         <label><input type="checkbox" data-key="max"> Max</label>
@@ -333,7 +335,7 @@ function renderTools(d) {
     let c = box.querySelector('[data-id="' + t.id + '"]');
     if (!c) {
       c = document.createElement("div"); c.className = "card tool"; c.dataset.id = t.id;
-      const metrics = t.art === "Punkt" ? "" :
+      const metrics = t.art === "Punkt" || t.art === "Differenz" ? "" :
         '<div class="row">Anzeige/Verlauf: ' + ["Max", "Mittel", "Min"].map((m, i) => '<label><input type="checkbox" data-f="metrik' + i + '"> ' + m + '</label>').join(" ") + '</div>';
       c.innerHTML =
         '<div class="top"><input type="text" data-f="name" maxlength="12"><span class="muted kind"></span><span class="val"></span><button data-del title="Löschen">🗑</button></div>' +

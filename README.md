@@ -32,10 +32,10 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 | | |
 |---|---|
 | **Kameras** | USB-Wärmebildkameras (UVC) mit 256 × 192 Pixeln, Bild aus Wärme- und Temperaturhälfte |
-| **Messen** | Punkte, Linien, Rechteck-, Kreis- und Polygonbereiche, je mit Alarmgrenzen |
+| **Messen** | Punkte, Linien, Rechteck-, Kreis- und Polygonbereiche, Differenzen, je mit Alarmgrenzen |
 | **Korrektur** | Emissionsgrad (Materialliste mit 25 Einträgen), reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset |
 | **Aufnehmen** | Foto (PNG), Intervall-Fotos, Video (AVI/MJPEG), Rohdaten (`.tcraw`), CSV |
-| **Auswerten** | Aufnahmen und Serien öffnen und mit neuen Einstellungen neu berechnen |
+| **Auswerten** | Aufnahmen und Serien öffnen, mit neuen Einstellungen neu berechnen, vergleichen, als Video oder Messbericht ausgeben |
 | **Schnittstellen** | Webserver mit MJPEG-Stream, JSON und Fernsteuerung · CAN-Bus (PEAK PCAN-USB) mit DBC-Export |
 | **Einheiten** | °C, °F, K |
 | **Plattform** | Windows 10/11, eine `.exe` ohne Installation |
@@ -53,25 +53,30 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 ## Funktionen
 
 **Live-Bild**
-- 8 Farbpaletten (Eisen, Regenbogen, Weiß = heiß, Schwarz = heiß, Lava, Arktis, Hoher Kontrast, Medizin), automatischer oder fester Temperaturbereich, Isotherme
+- 8 Farbpaletten (Eisen, Regenbogen, Weiß = heiß, Schwarz = heiß, Lava, Arktis, Hoher Kontrast, Medizin), automatischer oder fester Temperaturbereich, Isotherme (über, unter, zwischen)
 - heißester und kältester Punkt sowie die Bildmitte werden automatisch markiert
 - Drehen, Spiegeln, Rauschfilter
 - Emissionsgrad mit Material-Liste (von Haut 0,98 über Holz, Beton, Kreidespray bis Aluminium poliert 0,05), reflektierte Temperatur, Lufttemperatur, Entfernung,
-  Luftfeuchte und Offset
+  Luftfeuchte und Offset; eigene Materialien
+- Standbild: nur die Anzeige hält an, Messung, Alarme und Aufnahmen laufen weiter
+- Tastenkürzel und Hilfe im Programm (F1)
 
 **Messen**
 - bis zu 16 Messpunkte, Messbereiche und Messlinien, jeweils mit Alarmgrenzen
 - Messbereiche als Rechteck, Kreis oder Polygon (Auswahl per langem Klick oder Rechtsklick
   auf das Bereichs-Symbol)
 - bei Bereichen und Linien Max, Mittel und Min einzeln oder gleichzeitig anzeigen
+- Differenz ΔT zwischen zwei Messwerkzeugen, eigener Emissionsgrad je Werkzeug
+- Größe an Griffen ändern, rückgängig machen, Messvorlagen speichern
+- Alarme mit Ton, Foto und Protokoll (Beginn, Dauer, Spitzenwert)
 - Temperaturverlauf als Kurve, Export als CSV (Datum/Uhrzeit auf die Millisekunde und
-  vergangene Millisekunden)
+  vergangene Millisekunden), mit dem Mausrad vergrößern
 
 **Aufnehmen**
 - Foto, Intervall-Fotos, Video (AVI/MJPEG)
 - Bilder werden beschriftet: Messwerte an den Werkzeugen, Farbskala mit Temperaturen,
   Datum/Uhrzeit und Max/Min/Mitte (einzeln abschaltbar)
-- Rohdaten-Aufzeichnung (`.tcraw`) und Temperatur-Tabelle pro Bild (`.csv`)
+- Rohdaten-Aufzeichnung (`.tcraw`) samt Emissionswerten und Messwerkzeugen, Temperatur-Tabelle pro Bild (`.csv`)
 - fortlaufendes Temperatur-Protokoll als CSV
 - lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
 
@@ -114,6 +119,9 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 - Emissionswerte, Palette und Messwerkzeuge nachträglich ändern, die Temperaturen
   werden neu berechnet
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
+- zwei Aufnahmen vergleichen: Differenzbild und Differenz je Messwerkzeug
+- Messbericht als druckbare HTML-Datei, die ohne Internet auskommt
+- Aufnahme als Video oder Einzelbilder ausgeben
 - Histogramm und Bereichsanalyse (Maximum, Minimum, Mittelwert, Median, Streuung, Spannweite,
   Anteil über einer Schwelle)
 
@@ -176,6 +184,7 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 
 - **`.tcraw`**: Kopf mit `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert;
   danach je Bild die Zeit in ms (f64) und die Rohwerte (u16, Kelvin × 64)
+- **`.tcraw.txt`**: Startzeit, Emissionswerte und Messwerkzeuge zur Aufnahme als lesbarer Text
 - **Temperatur-Tabelle `.csv`**: eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen
 
 ## Aufbau des Quellcodes
@@ -184,6 +193,8 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 src/
 ├── main.rs       Programmstart, Kommandozeile (--screenshot)
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
+├── app/          alarm (Alarme), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), export (Video/Bilder),
+│                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)
 ├── camera.rs     Kamera über den Windows-Kameratreiber (UVC) und Demo-Quelle
 ├── usbcam.rs     Kamera direkt per USB (libusbK/WinUSB)
 ├── thermal.rs    Rohwerte → Temperatur, Emissionskorrektur, Paletten, Materialliste

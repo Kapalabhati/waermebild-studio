@@ -125,6 +125,25 @@ impl TempLut {
     }
 }
 
+/// Tables for tools with their own emissivity, so they are not rebuilt for every picture.
+#[derive(Default)]
+pub struct LutCache(Vec<TempLut>);
+
+impl LutCache {
+    const MAX: usize = 24;
+
+    pub fn get(&mut self, s: &EmissionSettings) -> &TempLut {
+        let i = self.0.iter().position(|l| l.settings == *s).unwrap_or_else(|| {
+            if self.0.len() >= Self::MAX {
+                self.0.remove(0);
+            }
+            self.0.push(TempLut::build(s));
+            self.0.len() - 1
+        });
+        &self.0[i]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TempUnit {
     Celsius,
@@ -147,6 +166,35 @@ impl TempUnit {
             TempUnit::Kelvin => c + 273.15,
         }
     }
+    pub fn to_c(&self, v: f32) -> f32 {
+        match self {
+            TempUnit::Celsius => v,
+            TempUnit::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+            TempUnit::Kelvin => v - 273.15,
+        }
+    }
+    /// A temperature difference (in K) has no zero point to shift.
+    pub fn from_diff(&self, k: f32) -> f32 {
+        if *self == TempUnit::Fahrenheit {
+            k * 9.0 / 5.0
+        } else {
+            k
+        }
+    }
+    pub fn diff_to_c(&self, v: f32) -> f32 {
+        if *self == TempUnit::Fahrenheit {
+            v * 5.0 / 9.0
+        } else {
+            v
+        }
+    }
+    pub fn diff_label(&self) -> &'static str {
+        if *self == TempUnit::Fahrenheit {
+            "°F"
+        } else {
+            "K"
+        }
+    }
 }
 
 /// German number formatting with a decimal comma.
@@ -162,6 +210,17 @@ pub fn fmt_t(c: f32, unit: TempUnit) -> String {
         return "–".into();
     }
     format!("{} {}", fmt_num(unit.from_c(c), 1), unit.label())
+}
+
+/// A temperature difference with its sign, e.g. "+2,1 K".
+pub fn fmt_diff(k: f32, unit: TempUnit) -> String {
+    let v = unit.from_diff(k);
+    if !v.is_finite() {
+        return "–".into();
+    }
+    let v = (v * 10.0).round() / 10.0;
+    let sign = if v > 0.0 { "+" } else { "" };
+    format!("{sign}{} {}", fmt_num(if v == 0.0 { 0.0 } else { v }, 1), unit.diff_label())
 }
 
 // ---------------------------------------------------------------- palettes
@@ -500,5 +559,46 @@ mod tests {
         assert_eq!((r.min, r.max, r.mean, r.median, r.count), (2.0, 6.0, 4.0, 4.0, 3));
         assert!((r.std - 1.632_993).abs() < 1e-4);
         assert!(region_stats(&mut Vec::new()).is_none());
+    }
+
+    /// Results of version 0.6.0: with unchanged settings a reading must never change.
+    #[test]
+    fn same_temperatures_as_before() {
+        let s = |emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c| EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c };
+        for (s, want) in [
+            (EmissionSettings::default(), [-26.63411, 7.2294006, 23.823975, 51.41983, 105.1517, 360.2762]),
+            (s(0.79, 35.0, 10.0, 5.0, 0.8, -1.5), [-52.456787, -2.125183, 19.578003, 53.55838, 115.70862, 391.6959]),
+            (s(0.30, 20.0, 25.0, 0.5, 0.2, 0.0), [-272.15, -27.928467, 31.903381, 98.78165, 196.7356, 564.43335f32]),
+        ] {
+            let lut = TempLut::build(&s);
+            for (raw, want) in [16000u16, 18000, 19000, 20682, 24000, 40000].into_iter().zip(want) {
+                assert!((lut.c(raw) - want).abs() < 1e-3, "{s:?} {raw}: {} statt {want}", lut.c(raw));
+            }
+        }
+    }
+
+    #[test]
+    fn units_there_and_back() {
+        for u in [TempUnit::Celsius, TempUnit::Fahrenheit, TempUnit::Kelvin] {
+            for c in [-40.0f32, 0.0, 36.6, 550.0] {
+                assert!((u.to_c(u.from_c(c)) - c).abs() < 1e-3);
+                assert!((u.diff_to_c(u.from_diff(c)) - c).abs() < 1e-3);
+                // a difference is the difference of two displayed temperatures
+                assert!((u.from_diff(c) - (u.from_c(20.0 + c) - u.from_c(20.0))).abs() < 1e-3);
+            }
+        }
+        assert_eq!(fmt_diff(10.0, TempUnit::Fahrenheit), "+18,0 °F");
+        assert_eq!(fmt_diff(-2.04, TempUnit::Celsius), "-2,0 K");
+        assert_eq!(fmt_diff(-0.01, TempUnit::Celsius), "0,0 K");
+    }
+
+    #[test]
+    fn tables_are_kept_per_setting() {
+        let mut c = LutCache::default();
+        for i in 1..=60 {
+            let s = EmissionSettings { emissivity: i as f32 / 100.0, ..Default::default() };
+            assert_eq!(c.get(&s).c(20000), TempLut::build(&s).c(20000));
+        }
+        assert!(c.0.len() <= LutCache::MAX);
     }
 }

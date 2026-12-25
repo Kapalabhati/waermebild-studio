@@ -504,7 +504,7 @@ const PAGE: &str = r##"<!doctype html>
         const a = document.createElement("td"), b = document.createElement("td");
         const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = t.farbe;
         a.append(sw, document.createTextNode(t.name));
-        b.textContent = Object.entries(t.werte).map(([k, v]) => (Object.keys(t.werte).length > 1 ? k + " " : "") + fmt(v, u)).join(" · ");
+        b.textContent = Object.entries(t.werte).map(([k, v]) => (Object.keys(t.werte).length > 1 ? k + " " : "") + (t.art === "Differenz" && v > 0 ? "+" : "") + fmt(v, t.einheit || u)).join(" · ");
         if (t.alarm) b.style.color = "var(--hot)";
         tr.append(a, b); $("tools").append(tr);
       }

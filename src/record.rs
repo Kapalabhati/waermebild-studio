@@ -187,6 +187,14 @@ impl CsvStyle {
             ","
         }
     }
+    /// Free text; in quotes when it would otherwise shift the columns.
+    pub fn text(&self, t: &str) -> String {
+        if t.contains(self.sep()) || t.contains(['"', '\n', '\r']) {
+            format!("\"{}\"", t.replace('"', "\"\"").replace(['\r', '\n'], " "))
+        } else {
+            t.to_string()
+        }
+    }
     pub fn num(&self, v: f32, d: usize) -> String {
         if !v.is_finite() {
             return String::new();
@@ -810,10 +818,20 @@ pub struct VideoRecorder {
 
 impl VideoRecorder {
     pub fn start(path: PathBuf, w: u32, h: u32) -> Result<Self, String> {
-        Self::start_split(path, w, h, AVI_MAX_PART)
+        Self::start_with(path, w, h, AVI_MAX_PART, None)
     }
 
+    /// Video with a given speed instead of the time the pictures arrive.
+    pub fn start_fixed(path: PathBuf, w: u32, h: u32, fps: f64) -> Result<Self, String> {
+        Self::start_with(path, w, h, AVI_MAX_PART, Some(fps))
+    }
+
+    #[cfg(test)]
     fn start_split(path: PathBuf, w: u32, h: u32, max_part: u64) -> Result<Self, String> {
+        Self::start_with(path, w, h, max_part, None)
+    }
+
+    fn start_with(path: PathBuf, w: u32, h: u32, max_part: u64, fixed_fps: Option<f64>) -> Result<Self, String> {
         let avi = AviWriter::create(&path, w, h)?;
         let (tx, rx) = sync_channel::<RgbImage>(VIDEO_QUEUE);
         let parts = Arc::new(Mutex::new(vec![path.clone()]));
@@ -826,6 +844,9 @@ impl VideoRecorder {
                 let mut t0 = Instant::now();
                 let mut saved = Instant::now();
                 let fps = |n: usize, t0: Instant| {
+                    if let Some(f) = fixed_fps {
+                        return f;
+                    }
                     let secs = t0.elapsed().as_secs_f64();
                     if secs > 0.2 {
                         n as f64 / secs
@@ -896,6 +917,17 @@ impl VideoRecorder {
                 return Err("Video-Thread beendet".into());
             }
         }
+        Ok(())
+    }
+
+    /// Like `push`, but waits for the encoder instead of leaving a picture out.
+    pub fn push_wait(&mut self, img: RgbImage) -> Result<(), String> {
+        let Some(tx) = &self.tx else { return Err("Video ist beendet".into()) };
+        if tx.send(img).is_err() {
+            self.join()?;
+            return Err("Video-Thread beendet".into());
+        }
+        self.frames += 1;
         Ok(())
     }
 

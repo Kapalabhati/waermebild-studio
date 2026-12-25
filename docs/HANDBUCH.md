@@ -42,10 +42,26 @@ auch die Messwerkzeuge.
 |---|---|
 | Palette | 8 Farbpaletten |
 | Temperaturbereich | automatisch oder fest (von/bis); „Aktuellen Bereich übernehmen“ |
-| Isotherme | Temperaturbereich farbig hervorheben |
+| Isotherme | alles über, unter oder zwischen zwei Temperaturen farbig hervorheben |
 | Markierungen | heißester Punkt, kältester Punkt und Bildmitte automatisch |
 | Darstellung | Drehung, Spiegeln, Rauschfilter, Einheit (°C/°F/K) |
-| Standbild | ⏸ hält das Bild an, um in Ruhe zu messen; Alarme, Verlauf, Protokoll, Video und Intervall-Fotos pausieren, die Rohdaten-Aufzeichnung läuft weiter |
+| Standbild | ⏸ hält nur die Anzeige an, um in Ruhe zu messen. Alarme, Verlauf, Protokoll, alle Aufnahmen und die CAN-Ausgabe arbeiten mit dem Live-Bild weiter. „Foto“, Messbericht und Netzwerk-Stream zeigen das angehaltene Bild |
+
+Alle Temperaturen werden in der gewählten Einheit angezeigt und eingegeben, auch Alarmgrenzen und
+Emissionswerte. Unterschiede zwischen zwei Temperaturen stehen in K (bei °F in °F).
+
+### Tastenkürzel
+
+| Taste | Wirkung |
+|---|---|
+| Leertaste | Standbild an/aus; bei geöffneten Aufnahmen abspielen/anhalten |
+| F · V · I · R · P | Foto · Video · Intervall-Fotos · Rohdaten · Protokoll |
+| 1 · 2 · 3 · 4 | Auswählen · Punkt · Bereich · Linie |
+| Entf · Esc | angeklicktes Werkzeug löschen · zurück zum Auswählen |
+| Strg+Z · Strg+Y | rückgängig · wiederherstellen |
+| Strg+O · F1 | Aufnahme öffnen · Hilfe |
+
+Beim Tippen in einem Eingabefeld sind die Kürzel aus.
 
 ## 4. Emissions- und Umgebungswerte
 
@@ -54,32 +70,60 @@ Die gemessene Temperatur hängt von der Oberfläche ab. Einstellbar sind:
 - **Emissionsgrad ε** (direkt oder aus der Material-Liste)
 - **Reflektierte Temperatur**, **Lufttemperatur**, **Entfernung**, **Luftfeuchte**
 - **Korrektur (Offset)** für einen festen Abgleich
+- **Eigene Materialien:** ε einstellen, Namen eintragen und **ε … merken** drücken. Sie stehen danach
+  in der Material-Liste und bleiben auch nach „Alles zurücksetzen“ erhalten.
 - „Zurücksetzen“ stellt ε 0,95 · 22 °C · 1 m wieder her.
 
 Die Werte wirken sofort auf Live-Bild, Messwerkzeuge und Aufzeichnungen und lassen sich bei
 gespeicherten Rohdaten nachträglich ändern.
 
+Liegen verschiedene Materialien im Bild, bekommt ein Messwerkzeug mit **eigenes ε** seinen eigenen
+Emissionsgrad. Farben, heißester und kältester Punkt gelten weiter für den Wert des ganzen Bildes.
+
 ## 5. Messwerkzeuge
 
 | Werkzeug | Anzeige |
 |---|---|
-| Messpunkt | Temperatur an einem Pixel |
+| Messpunkt | Temperatur an einer Stelle (Mittel aus 3 × 3 Pixeln) |
 | Messlinie | Max, Mittel, Min entlang der Linie |
 | Messbereich | Rechteck, Kreis oder Polygon; Max, Mittel, Min |
+| Differenz ΔT | Hauptwert eines Werkzeugs minus Hauptwert eines anderen |
 
 - Bis zu 16 Werkzeuge; setzen per Klick bzw. Ziehen ins Bild, verschieben, löschen.
+- **Größe ändern:** Werkzeug anklicken und an den weißen Griffen ziehen.
+- **Rückgängig** ↶ ↷ gilt für Messwerkzeuge und Emissionswerte.
+- **Differenz ΔT:** unter der Werkzeugliste zwei Werkzeuge wählen und **Hinzufügen**. Hauptwert ist bei
+  Linien und Bereichen der erste gewählte Wert aus Max, Mittel, Min.
 - Bereichsform wählen: langer Klick oder Rechtsklick auf das Bereichs-Symbol.
 - Bei Linien und Bereichen Max, Mittel und Min einzeln oder gemeinsam anzeigen.
-- **Alarmgrenzen** je Werkzeug (oberer und unterer Grenzwert).
+- **Alarmgrenzen** je Werkzeug (oberer und unterer Grenzwert). Bei Linien und Bereichen zählt das
+  Maximum.
+- **Messvorlagen** speichern alle Messwerkzeuge, Grenzen und Emissionswerte unter einem Namen.
 - **Bereichsanalyse**: Maximum, Minimum, Mittelwert, Median, Streuung (σ), Spannweite, Pixelzahl,
   Anteil über einer Schwelle; dazu ein **Histogramm**. Bei Kreis und Polygon zählen genau die Pixel
   innerhalb der Form.
+
+### Alarme
+
+Unter **Messwerte → Alarme** lässt sich wählen, was bei einem Alarm geschieht:
+
+- **Ton:** wiederholt sich alle drei Sekunden, bis der Wert wieder passt oder **Ton aus** gedrückt wird.
+  Ein neuer Alarm ist wieder zu hören. **Ton testen** spielt ihn zur Probe.
+- **Foto:** `alarm_….png` im Speicherort, höchstens alle zehn Sekunden eines.
+- **Protokoll:** `alarme_….csv` mit einer Zeile je Alarm: Beginn, Ende, Dauer, Werkzeug, Grenze,
+  Spitzenwert, Quelle und Foto. Ein laufender Alarm steht sofort in der Datei.
+
+Ein Alarm endet, wenn der Wert eine Sekunde lang wieder innerhalb der Grenzen liegt. In geöffneten
+Aufnahmen werden Alarme nur angezeigt.
 
 ## 6. Temperaturverlauf
 
 Die Werte aller Messwerkzeuge werden fortlaufend als Kurve gezeigt. **CSV-Export** schreibt den
 Verlauf mit Datum/Uhrzeit (auf die Millisekunde) und vergangenen Millisekunden. Das
 fortlaufende **Temperatur-Protokoll** schreibt in einstellbarem Abstand in eine CSV-Datei.
+
+Das Mausrad vergrößert die Zeitachse an der Mausposition, Ziehen verschiebt sie, ein Doppelklick zeigt
+wieder alles. Differenzen werden in K gezeichnet und nutzen dieselbe Skala wie die Temperaturen.
 
 ## 7. Aufnehmen
 
@@ -95,6 +139,10 @@ Die Beschriftung (Messwerte an den Werkzeugen, Farbskala mit Temperaturen, Datum
 Max/Min/Mitte) ist einzeln abschaltbar. Der Zielordner wird unter **Ändern …** gewählt und lässt
 sich im Explorer öffnen. Darunter steht, wie viel Platz noch frei ist und wie lange er für Rohdaten
 reicht.
+
+Neben jeder Rohdaten-Datei liegt `….tcraw.txt` mit Startzeit, Emissionswerten und Messwerkzeugen.
+Weichen sie beim Öffnen von den jetzigen Einstellungen ab, fragt ein blauer Streifen, ob sie übernommen
+werden sollen. Ohne diese Datei öffnet sich die Aufnahme mit den jetzigen Einstellungen.
 
 ### Damit nichts verloren geht
 
@@ -117,6 +165,14 @@ reicht.
   berechnet.
 - Verlauf über die ganze Serie oder Aufnahme; ein Klick in die Kurve springt zum Bild.
   Mit ⏮ ⏭ von Bild zu Bild.
+- **Als Video oder Einzelbilder ausgeben:** Reiter **Aufnahme** bei geöffneter Aufnahme. Jedes Bild wird mit
+  den jetzigen Farben, Werkzeugen und Emissionswerten ausgegeben; die Uhrzeit ist die der Aufnahme.
+- **Vergleichen** (Fenster „Auswertung“): zeigt das jetzige Bild minus eine andere Aufnahme oder ein
+  gemerktes Bild. Rot ist wärmer, Blau kälter; die Tabelle nennt beide Werte jedes Werkzeugs. Beide
+  Bilder werden mit den jetzigen Emissionswerten berechnet und müssen gleich gedreht sein.
+- **Messbericht** (Fenster „Auswertung“ oder Reiter „Aufnahme“): eine HTML-Datei mit Bild, Messwerten,
+  Grenzen, Verlauf, Alarmen und Bemerkungen. Sie öffnet sich ohne Internet in jedem Browser und lässt
+  sich dort drucken oder als PDF sichern.
 - **Beschädigte Dateien:** Ein halbes letztes Bild wird weggelassen. In einer Serie werden unlesbare
   Dateien übersprungen und unter „Ereignisse“ genannt.
 - Mehrere Dateien liegen gemeinsam im Arbeitsspeicher (bis 2 GB). Lange Aufnahmen einzeln öffnen.
@@ -150,13 +206,15 @@ PCAN-Basic), z. B. synchron zu Fahrzeug-Messdaten.
   Zykluszeit.
 - Belegung: je Botschaft vier Werte, signed 16 Bit, Intel, Faktor 0,1 °C. Zuerst Max/Min/Mitte/
   Mittel des Bildes, dann jedes Messwerkzeug (Bereiche und Linien mit Max, Mittel, Min).
-  `0x8000` bedeutet „kein Wert“.
+  `0x8000` bedeutet „kein Wert“. Ein Differenz-Werkzeug belegt einen Wert in K.
 - **DBC exportieren** erzeugt die passende Beschreibungsdatei für CAN-Werkzeuge.
 
 ## 11. Dateiformate
 
 **`.tcraw`** – Kopf: `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert.
 Danach je Bild die Zeit in ms (f64) und die Rohwerte (u16, Kelvin × 64).
+
+**`.tcraw.txt`** – lesbarer Text neben der Rohdaten-Datei: Startzeit, Emissionswerte und Messwerkzeuge.
 
 **Temperatur-Tabelle `.csv`** – eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen.
 
