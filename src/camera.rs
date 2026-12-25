@@ -25,6 +25,8 @@ pub struct DeviceInfo {
 pub enum CamCmd {
     Probe,
     Open(DeviceInfo),
+    /// Look for a camera that was unplugged and open it if it is back.
+    Reopen(DeviceInfo),
     Close,
     Shutdown,
 }
@@ -32,6 +34,8 @@ pub enum CamCmd {
 pub enum CamMsg {
     Devices(Vec<DeviceInfo>),
     Opened(String),
+    /// The camera asked for with `Reopen` is not there (yet).
+    StillMissing,
     Frame(ThermalFrame),
     Closed,
     Error(String),
@@ -53,6 +57,15 @@ impl CameraWorker {
             .spawn(move || camera_thread(cmd_rx, msg_tx, ctx))
             .ok();
         Self { tx, rx, handle }
+    }
+
+    /// Worker without a thread, for tests: commands arrive at the returned receiver and
+    /// no camera is ever touched.
+    #[cfg(test)]
+    pub fn idle() -> (Self, Receiver<CamCmd>) {
+        let (tx, cmds) = channel();
+        let (_, rx) = channel();
+        (Self { tx, rx, handle: None }, cmds)
     }
 
     pub fn send(&self, cmd: CamCmd) {
@@ -203,6 +216,31 @@ fn open_any(d: &DeviceInfo) -> Result<AnyCam, String> {
     }
 }
 
+/// Devices that may be the lost camera `old`: same name and same kind of connection, the
+/// old number first. Bus address and number can change when it is plugged in again.
+fn candidates(old: &DeviceInfo, now: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    let mut c: Vec<DeviceInfo> = now.into_iter().filter(|d| d.name == old.name && d.usb.is_some() == old.usb.is_some()).collect();
+    c.sort_by_key(|d| d.index != old.index);
+    c
+}
+
+/// Opens the lost camera if it is back. Other cameras are left alone.
+fn reopen(old: &DeviceInfo) -> Option<AnyCam> {
+    if old.usb.is_some() {
+        let now = crate::usbcam::list().ok()?.into_iter().enumerate();
+        let now = now.filter(|(_, c)| c.is_thermal() == old.thermal);
+        let now = now.map(|(i, c)| DeviceInfo { index: 1000 + i as u32, name: c.name, thermal: old.thermal, usb: Some((c.bus, c.address)) });
+        return candidates(old, now.collect()).iter().find_map(|d| open_any(d).ok());
+    }
+    let now = backend::list().ok()?.into_iter();
+    let now = now.map(|(index, name)| DeviceInfo { index, name, thermal: old.thermal, usb: None });
+    candidates(old, now.collect()).iter().find_map(|d| {
+        let mut c = backend::open(d.index, old.thermal).ok()?;
+        backend::start(&mut c).ok()?;
+        Some(AnyCam::Mf(c))
+    })
+}
+
 fn probe_devices() -> (Vec<DeviceInfo>, Vec<String>) {
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -273,6 +311,14 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
                     }
                 }
                 ctx.request_repaint();
+            }
+            Some(CamCmd::Reopen(d)) => {
+                if cam.is_none() {
+                    cam = reopen(&d);
+                    errors = 0;
+                    let _ = tx.send(if cam.is_some() { CamMsg::Opened(d.name) } else { CamMsg::StillMissing });
+                    ctx.request_repaint();
+                }
             }
             Some(CamCmd::Close) => {
                 if let Some(mut c) = cam.take() {
@@ -350,5 +396,37 @@ impl Drop for DemoSource {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_camera_is_recognised() {
+        let d = |index, name: &str, usb| DeviceInfo { index, name: name.into(), thermal: true, usb };
+        let old = d(1, "Kamera", None);
+        let now = vec![d(0, "Kamera", None), d(1, "Kamera", None), d(2, "Webcam", None), d(1000, "Kamera", Some((1, 2)))];
+        let c: Vec<u32> = candidates(&old, now).iter().map(|d| d.index).collect();
+        assert_eq!(c, vec![1, 0]);
+        // a new USB address does not matter
+        let old = d(1000, "Kamera", Some((1, 5)));
+        assert_eq!(candidates(&old, vec![d(1000, "Kamera", Some((1, 9)))]).len(), 1);
+        assert!(candidates(&old, vec![]).is_empty());
+    }
+
+    #[test]
+    fn usb_frame_uses_lower_half() {
+        // 2×4 frame: rows 0–1 picture, rows 2–3 temperatures (little endian)
+        let mut buf = vec![0xAAu8; 16];
+        for (i, v) in [18000u16, 18001, 18002, 40000].iter().enumerate() {
+            buf[8 + i * 2..10 + i * 2].copy_from_slice(&v.to_le_bytes());
+        }
+        let f = parse_usb_frame(&buf, 2, 4).unwrap();
+        assert_eq!((f.w, f.h), (2, 2));
+        assert_eq!(f.raw, vec![18000, 18001, 18002, 40000]);
+        assert!(parse_usb_frame(&buf[..15], 2, 4).is_none());
+        assert!(parse_usb_frame(&[], 0, 0).is_none());
     }
 }

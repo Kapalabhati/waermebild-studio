@@ -405,3 +405,100 @@ pub const MATERIALS: &[(&str, f32)] = &[
     ("Edelstahl", 0.16),
     ("Aluminium, poliert", 0.05),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(emissivity: f32, reflected_c: f32, ambient_c: f32, distance_m: f32, humidity: f32) -> EmissionSettings {
+        EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c: 0.0 }
+    }
+
+    /// What a camera sees of an object (radiation model written down independently, in f64):
+    /// own radiation and reflection, both damped by the air, plus the air's own radiation.
+    fn apparent_k(obj_c: f32, s: &EmissionSettings) -> f32 {
+        let p4 = |c: f32| (c as f64 + 273.15).powi(4);
+        let (e, tau) = (s.emissivity as f64, s.transmission() as f64);
+        let w = tau * (e * p4(obj_c) + (1.0 - e) * p4(s.reflected_c)) + (1.0 - tau) * p4(s.ambient_c);
+        w.powf(0.25) as f32
+    }
+
+    #[test]
+    fn correction_inverts_the_radiation_model() {
+        for e in [1.0, 0.95, 0.8, 0.5, 0.3] {
+            for (refl, air, dist, hum) in [(22.0, 22.0, 1.0, 0.5), (60.0, 5.0, 10.0, 0.9), (-10.0, 30.0, 0.0, 0.0)] {
+                let s = settings(e, refl, air, dist, hum);
+                for obj in [-20.0f32, 0.0, 36.6, 100.0, 400.0] {
+                    let back = s.correct_kelvin(apparent_k(obj, &s)) - 273.15;
+                    assert!((back - obj).abs() < 0.05, "ε {e}, reflektiert {refl}: {obj} °C wurde {back} °C");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_values() {
+        // ε 0,5 at reflected 20 °C without air: T⁴ = 2·373,15⁴ − 293,15⁴ → 147,8 °C
+        let s = settings(0.5, 20.0, 20.0, 0.0, 0.0);
+        let want = (2.0 * 373.15f64.powi(4) - 293.15f64.powi(4)).powf(0.25) - 273.15;
+        assert!((want - 147.77).abs() < 0.1, "{want}");
+        assert!((s.correct_kelvin(373.15) as f64 - 273.15 - want).abs() < 0.02);
+        // an ideal black body needs no correction
+        assert_eq!(settings(1.0, 80.0, 5.0, 0.0, 0.5).correct_kelvin(300.0), 300.0);
+        // everything at one temperature: ε cannot change the reading
+        for e in [0.05, 0.5, 0.95] {
+            assert!((settings(e, 22.0, 22.0, 3.0, 0.5).correct_kelvin(295.15) - 295.15).abs() < 0.02);
+        }
+    }
+
+    #[test]
+    fn table_matches_formula_and_is_monotonic() {
+        let s = EmissionSettings { emissivity: 0.7, offset_c: 1.5, ..Default::default() };
+        let lut = TempLut::build(&s);
+        assert_eq!(lut.table.len(), 65536);
+        assert!(lut.table.iter().all(|t| t.is_finite()));
+        assert!(lut.table.windows(2).all(|w| w[1] >= w[0]));
+        let raw = c_to_raw(50.0);
+        assert_eq!(raw, 20682); // 323,15 K × 64, rounded
+        assert!((lut.c(raw) - (s.correct_kelvin(raw as f32 / 64.0) - 273.15 + 1.5)).abs() < 1e-4);
+        // extreme settings must not produce "not a number"
+        for e in [0.01, 1.0] {
+            let lut = TempLut::build(&settings(e, 600.0, -50.0, 100.0, 1.0));
+            assert!(lut.table.iter().all(|t| t.is_finite()));
+        }
+    }
+
+    #[test]
+    fn units() {
+        assert_eq!(TempUnit::Fahrenheit.from_c(100.0), 212.0);
+        assert_eq!(TempUnit::Fahrenheit.from_c(-40.0), -40.0);
+        assert_eq!(TempUnit::Kelvin.from_c(0.0), 273.15);
+        assert_eq!(fmt_t(36.64, TempUnit::Celsius), "36,6 °C");
+        assert_eq!(fmt_t(f32::NAN, TempUnit::Celsius), "–");
+    }
+
+    #[test]
+    fn turning_keeps_every_value() {
+        let f = ThermalFrame { w: 3, h: 2, raw: vec![1, 2, 3, 4, 5, 6] };
+        let q = f.transformed(1, false, false);
+        assert_eq!((q.w, q.h), (2, 3));
+        assert_eq!(q.raw, vec![4, 1, 5, 2, 6, 3]); // clockwise
+        assert_eq!(q.transformed(3, false, false).raw, f.raw);
+        assert_eq!(f.transformed(2, true, true).raw, f.raw);
+        assert_eq!(f.transformed(0, true, false).raw, vec![3, 2, 1, 6, 5, 4]);
+    }
+
+    #[test]
+    fn statistics() {
+        let t = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 18.0];
+        let s = frame_stats(&t, 3, 3);
+        assert_eq!((s.min, s.max, s.mean, s.center), (1.0, 18.0, 6.0, 6.0));
+        assert_eq!((s.min_pos, s.max_pos), ((0, 0), (2, 2)));
+        // a point in the corner averages only the pixels that exist
+        assert_eq!(spot_value(&t, 3, 3, 0, 0), 3.0);
+        let r = region_stats(&mut vec![4.0, 2.0, 6.0]).unwrap();
+        assert_eq!((r.min, r.max, r.mean, r.median, r.count), (2.0, 6.0, 4.0, 4.0, 3));
+        assert!((r.std - 1.632_993).abs() < 1e-4);
+        assert!(region_stats(&mut Vec::new()).is_none());
+    }
+}

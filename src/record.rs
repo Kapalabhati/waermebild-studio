@@ -3,15 +3,76 @@
 use crate::thermal::{fmt_num, ThermalFrame};
 use eframe::egui::Color32;
 use image::{ImageBuffer, Rgb, RgbImage};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Recordings reach the disk at least this often, so a crash costs only the last moment.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 pub fn timestamp_name(prefix: &str) -> String {
     format!("{}_{}", prefix, chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"))
+}
+
+/// `base`, or `base_2`, `base_3` … if one of the files `base` + ending already exists.
+/// Names only carry whole seconds, so two pictures in one second would share a name.
+pub fn free_base(dir: &Path, base: &str, endings: &[&str]) -> String {
+    let taken = |b: &str| endings.iter().any(|e| dir.join(format!("{b}{e}")).exists());
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base}_{n}")).find(|b| !taken(b)).unwrap()
+}
+
+/// New file for a recording; never replaces an existing one.
+fn create_new(path: &Path) -> Result<File, String> {
+    OpenOptions::new().write(true).create_new(true).open(path).map_err(io_text)
+}
+
+/// Error text for the user; a full disk gets a clear message.
+pub fn io_text(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        "Der Datenträger ist voll".into()
+    } else {
+        e.to_string()
+    }
+}
+
+/// Writes a whole file so that the old content survives until the new one is complete.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".neu");
+    let tmp = path.with_file_name(name);
+    let r = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(io_text);
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// Free space for the user on the drive that holds `path`.
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+    }
+    // the folder may not exist yet: ask for the nearest one that does
+    let dir = path.ancestors().find(|p| p.is_dir())?;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_path: &Path) -> Option<u64> {
+    None
 }
 
 /// Shapes burnt into pictures and videos.
@@ -106,7 +167,9 @@ fn draw_line(img: &mut RgbImage, x0: f32, y0: f32, x1: f32, y1: f32, color: Colo
 }
 
 pub fn save_png(img: &RgbImage, path: &Path) -> Result<(), String> {
-    img.save(path).map_err(|e| e.to_string())
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    write_whole(path, png.get_ref())
 }
 
 // ---------------------------------------------------------------- CSV
@@ -138,13 +201,13 @@ impl CsvStyle {
 
 /// Temperature matrix of one frame (°C) as CSV.
 pub fn save_matrix_csv(temps: &[f32], w: usize, h: usize, style: &CsvStyle, path: &Path) -> Result<(), String> {
-    let f = File::create(path).map_err(|e| e.to_string())?;
-    let mut out = BufWriter::new(f);
+    let mut out = String::with_capacity(w * h * 6);
     for y in 0..h {
         let row: Vec<String> = (0..w).map(|x| style.num(temps[y * w + x], 2)).collect();
-        writeln!(out, "{}", row.join(style.sep())).map_err(|e| e.to_string())?;
+        out.push_str(&row.join(style.sep()));
+        out.push('\n');
     }
-    out.flush().map_err(|e| e.to_string())
+    write_whole(path, out.as_bytes())
 }
 
 /// A CSV file that gets one row per sample.
@@ -153,32 +216,34 @@ pub struct CsvLogger {
     pub path: PathBuf,
     pub rows: u64,
     pub started: Instant,
-    #[allow(dead_code)]
-    pub columns: usize,
+    flushed: Instant,
 }
 
 impl CsvLogger {
     pub fn create(path: PathBuf, header: &[String], style: &CsvStyle) -> Result<Self, String> {
-        let f = File::create(&path).map_err(|e| e.to_string())?;
-        let mut out = BufWriter::new(f);
+        let mut out = BufWriter::new(create_new(&path)?);
         if style.german {
             // BOM so Excel shows umlauts and °C correctly
-            out.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+            out.write_all(&[0xEF, 0xBB, 0xBF]).map_err(io_text)?;
         }
-        writeln!(out, "{}", header.join(style.sep())).map_err(|e| e.to_string())?;
-        Ok(Self { out, path, rows: 0, started: Instant::now(), columns: header.len() })
+        writeln!(out, "{}", header.join(style.sep())).map_err(io_text)?;
+        out.flush().map_err(io_text)?;
+        Ok(Self { out, path, rows: 0, started: Instant::now(), flushed: Instant::now() })
     }
 
-    pub fn row(&mut self, cells: &[String], style: &CsvStyle) {
-        let _ = writeln!(self.out, "{}", cells.join(style.sep()));
+    /// An error means the row (and maybe the last second) is not on the disk.
+    pub fn row(&mut self, cells: &[String], style: &CsvStyle) -> Result<(), String> {
+        writeln!(self.out, "{}", cells.join(style.sep())).map_err(io_text)?;
+        if self.flushed.elapsed() >= FLUSH_EVERY {
+            self.out.flush().map_err(io_text)?;
+            self.flushed = Instant::now();
+        }
         self.rows += 1;
-        if self.rows % 50 == 0 {
-            let _ = self.out.flush();
-        }
+        Ok(())
     }
 
-    pub fn finish(mut self) {
-        let _ = self.out.flush();
+    pub fn finish(mut self) -> Result<(), String> {
+        self.out.flush().map_err(io_text)
     }
 }
 
@@ -194,27 +259,29 @@ pub struct RawWriter {
     pub path: PathBuf,
     pub frames: u64,
     pub started: Instant,
+    flushed: Instant,
     w: usize,
     h: usize,
 }
 
 impl RawWriter {
     pub fn create(path: PathBuf, w: usize, h: usize) -> Result<Self, String> {
-        let f = File::create(&path).map_err(|e| e.to_string())?;
-        let mut out = BufWriter::with_capacity(1 << 20, f);
+        let mut out = BufWriter::with_capacity(1 << 20, create_new(&path)?);
         let mut hdr = Vec::with_capacity(RAW_HEADER as usize);
         hdr.extend_from_slice(RAW_MAGIC);
         hdr.extend_from_slice(&(w as u32).to_le_bytes());
         hdr.extend_from_slice(&(h as u32).to_le_bytes());
         hdr.extend_from_slice(&[0u8; 8]);
-        out.write_all(&hdr).map_err(|e| e.to_string())?;
-        Ok(Self { out, path, frames: 0, started: Instant::now(), w, h })
+        out.write_all(&hdr).map_err(io_text)?;
+        out.flush().map_err(io_text)?;
+        Ok(Self { out, path, frames: 0, started: Instant::now(), flushed: Instant::now(), w, h })
     }
 
-    /// Returns false when the frame size changed (e.g. after rotating).
-    pub fn push(&mut self, f: &ThermalFrame) -> bool {
+    /// `Ok(false)` when the frame size changed (e.g. after rotating); an error when the
+    /// disk did not take the frame. Only frames that were accepted are counted.
+    pub fn push(&mut self, f: &ThermalFrame) -> Result<bool, String> {
         if f.w != self.w || f.h != self.h {
-            return false;
+            return Ok(false);
         }
         let t_ms = self.started.elapsed().as_secs_f64() * 1000.0;
         let mut buf = Vec::with_capacity(8 + f.raw.len() * 2);
@@ -222,25 +289,31 @@ impl RawWriter {
         for v in &f.raw {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        let _ = self.out.write_all(&buf);
+        self.out.write_all(&buf).map_err(io_text)?;
+        if self.flushed.elapsed() >= FLUSH_EVERY {
+            self.out.flush().map_err(io_text)?;
+            self.flushed = Instant::now();
+        }
         self.frames += 1;
-        true
+        Ok(true)
     }
 
     pub fn bytes(&self) -> u64 {
         RAW_HEADER + self.frames * (8 + (self.w * self.h * 2) as u64)
     }
 
-    pub fn finish(mut self) {
-        let _ = self.out.flush();
+    pub fn finish(mut self) -> Result<(), String> {
+        self.out.flush().map_err(io_text)
     }
 }
 
 pub fn save_raw_single(f: &ThermalFrame, path: PathBuf) -> Result<(), String> {
-    let mut w = RawWriter::create(path, f.w, f.h)?;
-    w.push(f);
-    w.finish();
-    Ok(())
+    let mut w = RawWriter::create(path.clone(), f.w, f.h)?;
+    let r = w.push(f).and_then(|_| w.finish());
+    if r.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    r
 }
 
 pub struct RawReader {
@@ -251,6 +324,22 @@ pub struct RawReader {
     pub h: usize,
     pub frames: usize,
     pub duration_ms: f64,
+    /// The file ends in the middle of a picture (recording was cut off).
+    pub cut_off: bool,
+}
+
+/// Longest time stamp taken seriously (about 115 days); anything else is file damage.
+const MAX_TIME_MS: f64 = 1e10;
+/// Largest picture side that is opened.
+const MAX_SIDE: usize = 4096;
+
+/// Stored time of picture `index`, or a guess at 25 pictures per second if it is damaged.
+fn sane_time(t: f64, index: u64) -> f64 {
+    if t.is_finite() && (0.0..=MAX_TIME_MS).contains(&t) {
+        t
+    } else {
+        index as f64 * 40.0
+    }
 }
 
 impl RawReader {
@@ -263,7 +352,7 @@ impl RawReader {
         }
         let w = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
         let h = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
-        if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        if w < 2 || h < 2 || w > MAX_SIDE || h > MAX_SIDE {
             return Err("ungültige Bildgröße".into());
         }
         let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -272,7 +361,8 @@ impl RawReader {
         if frames == 0 {
             return Err("keine Bilder in der Datei".into());
         }
-        let mut r = Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0 };
+        let cut_off = (len - RAW_HEADER) % fsz != 0;
+        let mut r = Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off };
         if let Ok((t, _)) = r.read(frames - 1) {
             r.duration_ms = t;
         }
@@ -285,7 +375,7 @@ impl RawReader {
         self.file.seek(SeekFrom::Start(RAW_HEADER + i * fsz)).map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; fsz as usize];
         self.file.read_exact(&mut buf).map_err(|e| e.to_string())?;
-        let t = f64::from_le_bytes(buf[0..8].try_into().unwrap());
+        let t = sane_time(f64::from_le_bytes(buf[0..8].try_into().unwrap()), i);
         let raw = buf[8..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         Ok((t, ThermalFrame { w: self.w, h: self.h, raw }))
     }
@@ -309,7 +399,7 @@ impl RawReader {
         let fsz = 8 + (self.w * self.h * 2) as u64;
         let mut b = [0u8; 8];
         if self.file.seek(SeekFrom::Start(RAW_HEADER + index as u64 * fsz)).is_ok() && self.file.read_exact(&mut b).is_ok() {
-            f64::from_le_bytes(b)
+            sane_time(f64::from_le_bytes(b), index as u64)
         } else {
             0.0
         }
@@ -365,10 +455,17 @@ impl FrameStore {
     }
 }
 
+const MAX_CSV_BYTES: u64 = 200_000_000;
+
 /// Temperature table (°C) as saved by "Temperatur-Tabelle mitspeichern".
 /// Accepts ";" with decimal comma, "," with decimal point and tabs; skips text rows.
 pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_CSV_BYTES {
+        return Err("Datei zu groß für eine Temperatur-Tabelle".into());
+    }
+    // tables saved again by a spreadsheet are often not UTF-8; the numbers are readable anyway
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
     let mut rows: Vec<Vec<f32>> = Vec::new();
     for line in text.lines() {
@@ -388,7 +485,7 @@ pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> 
             .map(|c| {
                 let c = c.trim().trim_matches('"');
                 let c = if comma_decimal { c.replace(',', ".") } else { c.to_string() };
-                c.parse::<f32>().ok()
+                c.parse::<f32>().ok().filter(|v| v.is_finite())
             })
             .collect();
         match vals {
@@ -401,6 +498,9 @@ pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> 
     let w = rows.first().map(|r| r.len()).unwrap_or(0);
     if w < 2 || h < 2 {
         return Err("keine Temperatur-Tabelle gefunden".into());
+    }
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return Err("ungültige Bildgröße".into());
     }
     if rows.iter().any(|r| r.len() != w) {
         return Err("Zeilen sind unterschiedlich lang".into());
@@ -426,7 +526,15 @@ pub fn temps_to_raw(temps: &[f32], table: &[f32]) -> Vec<u16> {
 
 /// Loads every frame of every given .tcraw file into memory, ordered by file name.
 /// Times come from the stored frame times, or from the file dates for single photos.
-pub fn load_raw_series(paths: &[PathBuf]) -> Result<FrameStore, String> {
+/// Damaged files and files of another picture size are left out; the second value says which.
+pub fn load_raw_series(paths: &[PathBuf]) -> Result<(FrameStore, Vec<String>), String> {
+    load_series_limited(paths, MAX_SERIES_BYTES)
+}
+
+/// A series is held in memory; long recordings have to be opened one at a time.
+const MAX_SERIES_BYTES: u64 = 2_000_000_000;
+
+fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore, Vec<String>), String> {
     let mut paths = paths.to_vec();
     paths.sort();
     let mut frames = Vec::new();
@@ -434,14 +542,26 @@ pub fn load_raw_series(paths: &[PathBuf]) -> Result<FrameStore, String> {
     let mut first_mtime: Option<std::time::SystemTime> = None;
     let mut last_t = 0.0f64;
     let mut size: Option<(usize, usize)> = None;
+    let mut skipped = Vec::new();
+    let mut bytes = 0u64;
     for p in &paths {
-        let mut r = RawReader::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        if let Some(s) = size {
-            if s != (r.w, r.h) {
-                return Err(format!("{}: andere Bildgröße als die übrigen Dateien", p.display()));
+        let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let mut r = match RawReader::open(p) {
+            Ok(r) => r,
+            Err(e) => {
+                skipped.push(format!("{name} übersprungen: {e}"));
+                continue;
             }
+        };
+        if size.is_some_and(|s| s != (r.w, r.h)) {
+            skipped.push(format!("{name} übersprungen: andere Bildgröße als die übrigen Dateien"));
+            continue;
         }
         size = Some((r.w, r.h));
+        bytes += (r.w * r.h * 2 * r.frames) as u64;
+        if bytes > max_bytes {
+            return Err("Serie zu groß für den Arbeitsspeicher – lange Aufnahmen bitte einzeln öffnen".into());
+        }
         let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let base_ms = match (mtime, first_mtime) {
             (Some(m), Some(f)) => m.duration_since(f).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
@@ -452,18 +572,20 @@ pub fn load_raw_series(paths: &[PathBuf]) -> Result<FrameStore, String> {
             _ => 0.0,
         };
         let base_ms = base_ms.max(if frames.is_empty() { 0.0 } else { last_t + 1.0 });
-        let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         for i in 0..r.frames {
-            let (t, f) = r.read(i)?;
+            let Ok((t, f)) = r.read(i) else {
+                skipped.push(format!("{name}: ab Bild {} nicht lesbar", i + 1));
+                break;
+            };
             last_t = base_ms + t;
             frames.push((last_t, f));
             names.push(if r.frames > 1 { format!("{name} [{}]", i + 1) } else { name.clone() });
         }
     }
     if frames.is_empty() {
-        return Err("keine Bilder gefunden".into());
+        return Err(skipped.into_iter().next().unwrap_or_else(|| "keine Bilder gefunden".into()));
     }
-    Ok(FrameStore::Memory { frames, names })
+    Ok((FrameStore::Memory { frames, names }, skipped))
 }
 
 // ---------------------------------------------------------------- video (MJPEG AVI)
@@ -472,16 +594,93 @@ struct AviWriter {
     out: BufWriter<File>,
     index: Vec<(u32, u32)>,
     pos: u64,
-    w: u32,
-    h: u32,
     max_size: u32,
 }
 
 const MOVI_FOURCC_POS: u64 = 220;
+const AVI_HEADER: u64 = 224;
+/// AVI sizes are 32 bit and many players stop at 2 GB: longer videos go on in a new file.
+const AVI_MAX_PART: u64 = 1_900_000_000;
+/// The header of a running video is brought up to date this often.
+const AVI_CHECKPOINT: Duration = Duration::from_secs(2);
+
+/// Fills in the sizes and counts of an AVI whose picture data ends at `movi_end`.
+fn patch_avi<W: Write + Seek>(out: &mut W, file_end: u64, movi_end: u64, frames: u32, max_size: u32, fps: Option<f64>) -> std::io::Result<()> {
+    let mut patch = |pos: u64, v: u32| -> std::io::Result<()> {
+        out.seek(SeekFrom::Start(pos))?;
+        out.write_all(&v.to_le_bytes())
+    };
+    patch(4, (file_end - 8) as u32)?;
+    patch(48, frames)?;
+    patch(60, max_size)?;
+    patch(140, frames)?;
+    patch(144, max_size)?;
+    patch(216, (movi_end - 216 - 4) as u32)?;
+    if let Some(fps) = fps {
+        let fps = if fps.is_finite() && fps > 0.5 { fps } else { 25.0 };
+        patch(32, (1_000_000.0 / fps) as u32)?;
+        patch(128, 1000)?;
+        patch(132, (fps * 1000.0).round() as u32)?;
+    }
+    out.flush()
+}
+
+fn write_avi_index<W: Write>(out: &mut W, index: &[(u32, u32)]) -> std::io::Result<()> {
+    let mut b = Vec::with_capacity(8 + index.len() * 16);
+    b.extend_from_slice(b"idx1");
+    b.extend_from_slice(&((index.len() * 16) as u32).to_le_bytes());
+    for (off, len) in index {
+        b.extend_from_slice(b"00dc");
+        b.extend_from_slice(&0x10u32.to_le_bytes());
+        b.extend_from_slice(&off.to_le_bytes());
+        b.extend_from_slice(&len.to_le_bytes());
+    }
+    out.write_all(&b)
+}
+
+/// Completes a video of this app that was cut off (crash, full disk): keeps every whole
+/// picture, drops a half one at the end and writes the index. Returns the picture count.
+pub fn repair_avi(path: &Path) -> Result<usize, String> {
+    let mut f = OpenOptions::new().read(true).write(true).open(path).map_err(io_text)?;
+    let len = f.metadata().map_err(io_text)?.len();
+    let mut hdr = [0u8; AVI_HEADER as usize];
+    f.read_exact(&mut hdr).map_err(|_| "Datei zu kurz".to_string())?;
+    if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"AVI " || &hdr[220..224] != b"movi" {
+        return Err("kein Video dieser App".into());
+    }
+    let mut pos = AVI_HEADER;
+    let mut index: Vec<(u32, u32)> = Vec::new();
+    let mut max_size = 0u32;
+    let mut b = [0u8; 10];
+    while pos + 10 <= len {
+        f.seek(SeekFrom::Start(pos)).and_then(|_| f.read_exact(&mut b)).map_err(io_text)?;
+        let size = u32::from_le_bytes(b[4..8].try_into().unwrap());
+        // whole picture chunk that starts like a JPEG?
+        if &b[0..4] != b"00dc" || b[8..10] != [0xFF, 0xD8] || pos + 8 + size as u64 > len {
+            break;
+        }
+        index.push(((pos - MOVI_FOURCC_POS) as u32, size));
+        max_size = max_size.max(size);
+        pos += 8 + size as u64 + (size % 2) as u64;
+    }
+    if index.is_empty() {
+        return Err("keine vollständigen Bilder enthalten".into());
+    }
+    f.set_len(pos).map_err(io_text)?;
+    f.seek(SeekFrom::Start(pos)).map_err(io_text)?;
+    let mut end = pos + 8 + index.len() as u64 * 16;
+    if write_avi_index(&mut f, &index).is_err() {
+        // no room for the index: most players manage without one
+        f.set_len(pos).map_err(io_text)?;
+        end = pos;
+    }
+    patch_avi(&mut f, end, pos, index.len() as u32, max_size, None).map_err(io_text)?;
+    Ok(index.len())
+}
 
 impl AviWriter {
-    fn create(path: &Path, w: u32, h: u32) -> std::io::Result<Self> {
-        let f = File::create(path)?;
+    fn create(path: &Path, w: u32, h: u32) -> Result<Self, String> {
+        let f = create_new(path)?;
         let mut out = BufWriter::with_capacity(1 << 20, f);
         let mut hd: Vec<u8> = Vec::with_capacity(224);
         let u32le = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
@@ -539,8 +738,8 @@ impl AviWriter {
         u32le(&mut hd, 0); // movi size (patched)
         hd.extend_from_slice(b"movi");
         debug_assert_eq!(hd.len(), 224);
-        out.write_all(&hd)?;
-        Ok(Self { out, index: Vec::new(), pos: 224, w, h, max_size: 0 })
+        out.write_all(&hd).and_then(|_| out.flush()).map_err(io_text)?;
+        Ok(Self { out, index: Vec::new(), pos: AVI_HEADER, max_size: 0 })
     }
 
     fn push_jpeg(&mut self, jpg: &[u8]) -> std::io::Result<()> {
@@ -560,98 +759,156 @@ impl AviWriter {
         Ok(())
     }
 
+    /// Bytes of the finished file, index included.
+    fn total(&self) -> u64 {
+        self.pos + 8 + self.index.len() as u64 * 16
+    }
+
+    /// Makes everything written so far playable, in case the program never gets to `finish`.
+    fn checkpoint(&mut self, fps: f64) -> std::io::Result<()> {
+        patch_avi(&mut self.out, self.pos, self.pos, self.index.len() as u32, self.max_size, Some(fps))?;
+        self.out.seek(SeekFrom::Start(self.pos)).map(|_| ())
+    }
+
     fn finish(mut self, fps: f64) -> std::io::Result<()> {
-        let movi_end = self.pos;
-        self.out.write_all(b"idx1")?;
-        self.out.write_all(&((self.index.len() * 16) as u32).to_le_bytes())?;
-        for (off, len) in &self.index {
-            self.out.write_all(b"00dc")?;
-            self.out.write_all(&0x10u32.to_le_bytes())?;
-            self.out.write_all(&off.to_le_bytes())?;
-            self.out.write_all(&len.to_le_bytes())?;
-        }
-        let file_end = movi_end + 8 + self.index.len() as u64 * 16;
-        let n = self.index.len() as u32;
-        let fps = if fps.is_finite() && fps > 0.5 { fps } else { 25.0 };
-        let mut patch = |pos: u64, v: u32| -> std::io::Result<()> {
-            self.out.seek(SeekFrom::Start(pos))?;
-            self.out.write_all(&v.to_le_bytes())
-        };
-        patch(4, (file_end - 8) as u32)?;
-        patch(32, (1_000_000.0 / fps) as u32)?;
-        patch(48, n)?;
-        patch(60, self.max_size)?;
-        patch(128, 1000)?;
-        patch(132, (fps * 1000.0).round() as u32)?;
-        patch(140, n)?;
-        patch(144, self.max_size)?;
-        patch(216, (movi_end - 216 - 4) as u32)?;
-        let _ = (self.w, self.h);
-        self.out.flush()
+        write_avi_index(&mut self.out, &self.index)?;
+        let (end, n) = (self.total(), self.index.len() as u32);
+        patch_avi(&mut self.out, end, self.pos, n, self.max_size, Some(fps))
+    }
+
+    /// Closes the file without writing what is still buffered (after a write error).
+    fn abandon(self) {
+        let _ = self.out.into_parts();
     }
 }
 
-enum VideoMsg {
-    Frame(RgbImage),
-    Finish,
+/// File name of part `n` of a video: `video.avi`, `video_teil2.avi` …
+fn part_path(first: &Path, n: u32) -> PathBuf {
+    if n <= 1 {
+        return first.to_path_buf();
+    }
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    first.with_file_name(format!("{stem}_teil{n}.avi"))
 }
+
+/// Pictures waiting for the encoder; more are dropped instead of filling the memory.
+const VIDEO_QUEUE: usize = 50;
 
 /// Video recording on a worker thread (JPEG encoding takes a few milliseconds per frame).
 pub struct VideoRecorder {
-    tx: Sender<VideoMsg>,
+    /// `None` once the recording was closed
+    tx: Option<SyncSender<RgbImage>>,
     handle: Option<JoinHandle<Result<(), String>>>,
-    pub path: PathBuf,
+    /// All files of this video, the one being written last.
+    parts: Arc<Mutex<Vec<PathBuf>>>,
     pub frames: u64,
+    /// Pictures left out because the computer was too slow.
+    pub dropped: u64,
     pub started: Instant,
     pub size: (u32, u32),
 }
 
 impl VideoRecorder {
     pub fn start(path: PathBuf, w: u32, h: u32) -> Result<Self, String> {
-        let mut avi = AviWriter::create(&path, w, h).map_err(|e| e.to_string())?;
-        let (tx, rx) = channel::<VideoMsg>();
-        let started = Instant::now();
+        Self::start_split(path, w, h, AVI_MAX_PART)
+    }
+
+    fn start_split(path: PathBuf, w: u32, h: u32, max_part: u64) -> Result<Self, String> {
+        let avi = AviWriter::create(&path, w, h)?;
+        let (tx, rx) = sync_channel::<RgbImage>(VIDEO_QUEUE);
+        let parts = Arc::new(Mutex::new(vec![path.clone()]));
+        let parts2 = parts.clone();
         let handle = std::thread::Builder::new()
             .name("video".into())
             .spawn(move || -> Result<(), String> {
-                let t0 = Instant::now();
-                let mut n = 0u64;
-                while let Ok(msg) = rx.recv() {
-                    match msg {
-                        VideoMsg::Frame(img) => {
-                            if img.width() != w || img.height() != h {
-                                continue;
-                            }
-                            let mut jpg = Vec::with_capacity(64 * 1024);
-                            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88);
-                            enc.encode(img.as_raw(), w, h, image::ExtendedColorType::Rgb8)
-                                .map_err(|e| e.to_string())?;
-                            avi.push_jpeg(&jpg).map_err(|e| e.to_string())?;
-                            n += 1;
+                let mut avi = avi;
+                let mut current = path.clone();
+                let mut t0 = Instant::now();
+                let mut saved = Instant::now();
+                let fps = |n: usize, t0: Instant| {
+                    let secs = t0.elapsed().as_secs_f64();
+                    if secs > 0.2 {
+                        n as f64 / secs
+                    } else {
+                        25.0
+                    }
+                };
+                // after a write error: keep what is on the disk playable
+                let rescue = |avi: AviWriter, file: &Path, e: std::io::Error| -> Result<(), String> {
+                    avi.abandon();
+                    Err(match repair_avi(file) {
+                        Ok(n) => format!("{} – die ersten {n} Bilder von {} sind erhalten", io_text(e), file.display()),
+                        Err(_) => io_text(e),
+                    })
+                };
+                while let Ok(img) = rx.recv() {
+                    if img.width() != w || img.height() != h {
+                        continue;
+                    }
+                    let mut jpg = Vec::with_capacity(64 * 1024);
+                    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88);
+                    enc.encode(img.as_raw(), w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+                    if !avi.index.is_empty() && avi.total() + jpg.len() as u64 + 32 > max_part {
+                        let next = part_path(&path, parts2.lock().unwrap().len() as u32 + 1);
+                        let f = fps(avi.index.len(), t0);
+                        avi.finish(f).map_err(io_text)?;
+                        avi = AviWriter::create(&next, w, h)?;
+                        parts2.lock().unwrap().push(next.clone());
+                        current = next;
+                        t0 = Instant::now();
+                        saved = Instant::now();
+                    }
+                    if let Err(e) = avi.push_jpeg(&jpg) {
+                        return rescue(avi, &current, e);
+                    }
+                    if saved.elapsed() >= AVI_CHECKPOINT {
+                        saved = Instant::now();
+                        if let Err(e) = avi.checkpoint(fps(avi.index.len(), t0)) {
+                            return rescue(avi, &current, e);
                         }
-                        VideoMsg::Finish => break,
                     }
                 }
-                let secs = t0.elapsed().as_secs_f64();
-                let fps = if secs > 0.2 { n as f64 / secs } else { 25.0 };
-                avi.finish(fps).map_err(|e| e.to_string())
+                let f = fps(avi.index.len(), t0);
+                match avi.finish(f) {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(match repair_avi(&current) {
+                        Ok(n) => format!("{} – {n} Bilder sind erhalten", io_text(e)),
+                        Err(_) => io_text(e),
+                    }),
+                }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { tx, handle: Some(handle), path, frames: 0, started, size: (w, h) })
+        Ok(Self { tx: Some(tx), handle: Some(handle), parts, frames: 0, dropped: 0, started: Instant::now(), size: (w, h) })
     }
 
-    pub fn push(&mut self, img: RgbImage) {
-        if self.tx.send(VideoMsg::Frame(img)).is_ok() {
-            self.frames += 1;
+    pub fn parts(&self) -> Vec<PathBuf> {
+        self.parts.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// An error means the recording has ended (its reason is the text).
+    pub fn push(&mut self, img: RgbImage) -> Result<(), String> {
+        let Some(tx) = &self.tx else { return Err("Video ist beendet".into()) };
+        match tx.try_send(img) {
+            Ok(()) => self.frames += 1,
+            Err(TrySendError::Full(_)) => self.dropped += 1,
+            Err(TrySendError::Disconnected(_)) => {
+                self.join()?;
+                return Err("Video-Thread beendet".into());
+            }
         }
+        Ok(())
     }
 
-    pub fn finish(mut self) -> Result<(), String> {
-        let _ = self.tx.send(VideoMsg::Finish);
+    fn join(&mut self) -> Result<(), String> {
+        self.tx = None; // the thread ends when all waiting pictures are written
         match self.handle.take() {
             Some(h) => h.join().map_err(|_| "Video-Thread abgestürzt".to_string())?,
             None => Ok(()),
         }
+    }
+
+    pub fn finish(mut self) -> Result<(), String> {
+        self.join()
     }
 }
 
@@ -687,42 +944,252 @@ mod tests {
         let _ = std::fs::remove_file(dir);
     }
 
+    /// Empty folder for one test (used again by the next run).
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wbs_test_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn frame(base: u16) -> ThermalFrame {
+        ThermalFrame { w: 4, h: 3, raw: (0..12).map(|i| base + i).collect() }
+    }
+
+    fn write_raw(p: &Path, frames: usize) {
+        let mut w = RawWriter::create(p.to_path_buf(), 4, 3).unwrap();
+        for i in 0..frames {
+            assert!(w.push(&frame(18000 + i as u16 * 100)).unwrap());
+        }
+        w.finish().unwrap();
+    }
+
     #[test]
     fn raw_roundtrip() {
-        let dir = std::env::temp_dir().join("wbs_test_raw");
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("a.tcraw");
-        let f = ThermalFrame { w: 4, h: 3, raw: (0..12).map(|i| 18000 + i).collect() };
-        let mut w = RawWriter::create(p.clone(), 4, 3).unwrap();
-        for _ in 0..5 {
-            assert!(w.push(&f));
-        }
-        w.finish();
+        let p = test_dir("raw").join("a.tcraw");
+        write_raw(&p, 5);
         let mut r = RawReader::open(&p).unwrap();
-        assert_eq!((r.w, r.h, r.frames), (4, 3, 5));
+        assert_eq!((r.w, r.h, r.frames, r.cut_off), (4, 3, 5, false));
         let (_, g) = r.read(3).unwrap();
-        assert_eq!(g.raw, f.raw);
+        assert_eq!(g.raw, frame(18300).raw);
+    }
+
+    #[test]
+    fn existing_recordings_are_never_replaced() {
+        let dir = test_dir("names");
+        assert_eq!(free_base(&dir, "foto", &[".png", ".tcraw"]), "foto");
+        write_raw(&dir.join("foto.tcraw"), 1);
+        assert_eq!(free_base(&dir, "foto", &[".png", ".tcraw"]), "foto_2");
+        std::fs::write(dir.join("foto_2.png"), b"x").unwrap();
+        assert_eq!(free_base(&dir, "foto", &[".png", ".tcraw"]), "foto_3");
+        assert!(RawWriter::create(dir.join("foto.tcraw"), 4, 3).is_err());
+        assert_eq!(RawReader::open(&dir.join("foto.tcraw")).unwrap().frames, 1);
+    }
+
+    #[test]
+    fn running_raw_recording_is_readable() {
+        let p = test_dir("raw_live").join("a.tcraw");
+        let mut w = RawWriter::create(p.clone(), 4, 3).unwrap();
+        w.push(&frame(18000)).unwrap();
+        w.flushed = Instant::now() - FLUSH_EVERY; // a second has passed
+        w.push(&frame(18100)).unwrap();
+        // as after a crash: the writer never gets to finish()
+        assert_eq!(RawReader::open(&p).unwrap().frames, 2);
+        std::mem::forget(w);
+    }
+
+    #[test]
+    fn write_errors_are_reported() {
+        let p = test_dir("raw_err").join("a.tcraw");
+        write_raw(&p, 1);
+        // a file opened for reading only refuses every write, like a full disk
+        let mut w = RawWriter {
+            out: BufWriter::with_capacity(16, File::open(&p).unwrap()),
+            path: p.clone(),
+            frames: 0,
+            started: Instant::now(),
+            flushed: Instant::now(),
+            w: 4,
+            h: 3,
+        };
+        assert!(w.push(&frame(1)).is_err());
+        assert_eq!(w.frames, 0);
+        let mut c = CsvLogger { out: BufWriter::with_capacity(4, File::open(&p).unwrap()), path: p, rows: 0, started: Instant::now(), flushed: Instant::now() };
+        assert!(c.row(&["lange Zeile".to_string()], &CsvStyle { german: true }).is_err());
+        assert_eq!(c.rows, 0);
+    }
+
+    #[test]
+    fn damaged_raw_files() {
+        let dir = test_dir("raw_bad");
+        let p = dir.join("a.tcraw");
+        write_raw(&p, 3);
+        let good = std::fs::read(&p).unwrap();
+        let open = |b: &[u8]| {
+            let q = dir.join("b.tcraw");
+            std::fs::write(&q, b).unwrap();
+            RawReader::open(&q)
+        };
+        // every possible cut: never a panic, only whole pictures
+        for n in 0..good.len() {
+            match open(&good[..n]) {
+                Ok(mut r) => {
+                    assert_eq!(r.frames, (n - 24) / 32);
+                    assert_eq!(r.cut_off, (n - 24) % 32 != 0);
+                    r.read(r.frames - 1).unwrap();
+                }
+                Err(_) => assert!(n < 24 + 32),
+            }
+        }
+        // nonsense in the header
+        for (at, v) in [(0usize, 0u8), (8, 0), (9, 0xFF), (12, 0), (15, 0xFF)] {
+            let mut b = good.clone();
+            b[at] = v;
+            assert!(open(&b).is_err(), "Byte {at}");
+        }
+        // nonsense times
+        for t in [f64::NAN, f64::INFINITY, -5.0, 1e300] {
+            let mut b = good.clone();
+            b[24 + 64..24 + 72].copy_from_slice(&t.to_le_bytes());
+            let r = open(&b).unwrap();
+            assert_eq!(r.duration_ms, 80.0);
+        }
+    }
+
+    #[test]
+    fn series_skips_damaged_files() {
+        let dir = test_dir("series");
+        let paths: Vec<PathBuf> = ["1", "2", "3"].iter().map(|n| dir.join(format!("{n}.tcraw"))).collect();
+        write_raw(&paths[0], 1);
+        std::fs::write(&paths[1], b"kaputt").unwrap();
+        write_raw(&paths[2], 2);
+        let (store, skipped) = load_raw_series(&paths).unwrap();
+        assert_eq!(store.frames(), 3);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].starts_with("2.tcraw"));
+        assert!(load_raw_series(&paths[1..2]).is_err());
+        assert!(load_series_limited(&paths, 40).err().unwrap().contains("zu groß"));
+    }
+
+    #[test]
+    fn damaged_tables() {
+        let p = test_dir("csv_bad").join("a.csv");
+        let load = |b: &[u8]| {
+            std::fs::write(&p, b).unwrap();
+            load_matrix_csv(&p)
+        };
+        // Windows-1252 heading (°C as a single byte)
+        assert_eq!(load(b"Werte in \xB0C\n1,5;2,5\n3,5;4,5\n").unwrap().2, vec![1.5, 2.5, 3.5, 4.5]);
+        assert!(load(b"").is_err());
+        assert!(load(b"1;2\n3\n").is_err());
+        assert!(load(b"1;2\nNaN;inf\n").is_err());
+        assert!(load(&[0xFF; 100]).is_err());
+    }
+
+    fn check_avi(p: &Path, frames: u32) {
+        let data = std::fs::read(p).unwrap();
+        let at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+        assert_eq!(&data[0..4], b"RIFF");
+        assert_eq!(at(4), data.len() - 8);
+        assert_eq!(&data[220..224], b"movi");
+        assert_eq!(at(48), frames as usize);
+        let idx = 220 + at(216);
+        assert_eq!(&data[idx..idx + 4], b"idx1");
+        assert_eq!(at(idx + 4), frames as usize * 16);
+        // every index entry points to a JPEG
+        for i in 0..frames as usize {
+            let chunk = 220 + at(idx + 8 + i * 16 + 8);
+            assert_eq!(&data[chunk..chunk + 4], b"00dc");
+            assert_eq!(&data[chunk + 8..chunk + 10], &[0xFF, 0xD8]);
+        }
+    }
+
+    fn record_video(p: &Path, frames: u8, max_part: u64) -> Vec<PathBuf> {
+        let mut v = VideoRecorder::start_split(p.to_path_buf(), 64, 48, max_part).unwrap();
+        for i in 0..frames {
+            v.push(RgbImage::from_pixel(64, 48, Rgb([i * 20, 100, 200]))).unwrap();
+        }
+        let _ = v.join();
+        v.parts()
     }
 
     #[test]
     fn avi_structure() {
-        let dir = std::env::temp_dir().join("wbs_test_avi");
-        std::fs::create_dir_all(&dir).unwrap();
+        let p = test_dir("avi").join("a.avi");
+        assert_eq!(record_video(&p, 10, AVI_MAX_PART), vec![p.clone()]);
+        check_avi(&p, 10);
+    }
+
+    #[test]
+    fn long_videos_are_split() {
+        let dir = test_dir("avi_split");
         let p = dir.join("a.avi");
-        let mut v = VideoRecorder::start(p.clone(), 64, 48).unwrap();
-        for i in 0..10u8 {
-            v.push(RgbImage::from_pixel(64, 48, Rgb([i * 20, 100, 200])));
+        record_video(&dir.join("eins.avi"), 4, AVI_MAX_PART);
+        let four = std::fs::metadata(dir.join("eins.avi")).unwrap().len();
+        let parts = record_video(&p, 10, four + 40);
+        assert_eq!(parts, vec![p.clone(), dir.join("a_teil2.avi"), dir.join("a_teil3.avi")]);
+        for (part, n) in parts.iter().zip([4, 4, 2]) {
+            check_avi(part, n);
         }
-        v.finish().unwrap();
-        let data = std::fs::read(&p).unwrap();
-        assert_eq!(&data[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize, data.len() - 8);
-        assert_eq!(&data[220..224], b"movi");
-        assert_eq!(u32::from_le_bytes(data[48..52].try_into().unwrap()), 10);
-        let movi = u32::from_le_bytes(data[216..220].try_into().unwrap()) as usize;
-        assert_eq!(&data[220 + movi..220 + movi + 4], b"idx1");
-        assert_eq!(&data[224..228], b"00dc");
-        // first chunk is a JPEG
-        assert_eq!(&data[232..234], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn cut_off_video_is_repaired() {
+        let dir = test_dir("avi_repair");
+        let p = dir.join("a.avi");
+        record_video(&p, 6, AVI_MAX_PART);
+        let whole = std::fs::read(&p).unwrap();
+        let movi_end = 220 + u32::from_le_bytes(whole[216..220].try_into().unwrap()) as usize;
+        // as after a crash: no index, sizes never filled in, last picture incomplete
+        let mut cut = whole[..movi_end - 100].to_vec();
+        for i in [4usize, 48, 216] {
+            cut[i..i + 4].fill(0);
+        }
+        std::fs::write(&p, &cut).unwrap();
+        assert_eq!(repair_avi(&p).unwrap(), 5);
+        check_avi(&p, 5);
+        // a finished video stays as it is
+        std::fs::write(&p, &whole).unwrap();
+        assert_eq!(repair_avi(&p).unwrap(), 6);
+        assert_eq!(std::fs::read(&p).unwrap(), whole);
+        std::fs::write(&p, b"kein Video").unwrap();
+        assert!(repair_avi(&p).is_err());
+    }
+
+    #[test]
+    fn checkpoint_keeps_video_usable() {
+        let p = test_dir("avi_check").join("a.avi");
+        let jpg = [0xFFu8, 0xD8, 1, 2, 3];
+        let mut a = AviWriter::create(&p, 64, 48).unwrap();
+        a.push_jpeg(&jpg).unwrap();
+        a.checkpoint(10.0).unwrap();
+        a.push_jpeg(&jpg).unwrap();
+        a.checkpoint(10.0).unwrap();
+        a.abandon();
+        let d = std::fs::read(&p).unwrap();
+        assert_eq!(u32::from_le_bytes(d[48..52].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(d[4..8].try_into().unwrap()) as usize, d.len() - 8);
+        assert_eq!(u32::from_le_bytes(d[132..136].try_into().unwrap()), 10_000);
+        assert_eq!(repair_avi(&p).unwrap(), 2);
+        check_avi(&p, 2);
+    }
+
+    #[test]
+    fn whole_files_or_nothing() {
+        let dir = test_dir("whole");
+        let p = dir.join("a.txt");
+        write_whole(&p, b"alt").unwrap();
+        write_whole(&p, b"neu").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"neu");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(write_whole(&dir.join("fehlt").join("a.txt"), b"x").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn free_space_is_known() {
+        let dir = std::env::temp_dir();
+        assert!(free_space(&dir).unwrap() > 0);
+        assert!(free_space(&dir.join("gibt es").join("noch nicht")).is_some());
     }
 }

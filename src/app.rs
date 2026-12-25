@@ -4,10 +4,12 @@ use crate::camera::{CamCmd, CamMsg, CameraWorker, DemoSource, DeviceInfo};
 use crate::can::{self, CanConfig, CanSender, Message, Signal};
 use crate::chart::{draw_chart, History};
 use crate::record::{
-    open_folder, render_rgb, save_matrix_csv, save_png, save_raw_single, timestamp_name, CsvLogger, CsvStyle, Mark,
-    load_matrix_csv, load_raw_series, temps_to_raw, FrameStore, RawReader, RawWriter, VideoRecorder,
+    free_base, free_space, open_folder, render_rgb, save_matrix_csv, save_png, save_raw_single, timestamp_name, CsvLogger, CsvStyle, Mark,
+    load_matrix_csv, load_raw_series, temps_to_raw, FrameStore, RawReader, RawWriter, VideoRecorder, write_whole,
 };
 use crate::overlay::{annotate, font_px, Anchor, Annotations, ColorScale, Label};
+use crate::recovery::{recover, Marker};
+use crate::settings::{self, yes_no, Lines, Loaded, Values};
 use crate::sim::DemoScene;
 use crate::stream::{json_num, json_str, Command, StreamServer};
 use crate::thermal::*;
@@ -46,6 +48,10 @@ const KEY_MIN: u64 = 2;
 const KEY_AVG: u64 = 3;
 const KEY_CENTER: u64 = 4;
 const KEY_TOOL: u64 = 1000;
+
+const SETTINGS_FILE: &str = "einstellungen.txt";
+const HISTORY_KEYS: [(u64, &str); 4] =
+    [(KEY_MAX, "verlauf_max"), (KEY_MIN, "verlauf_min"), (KEY_AVG, "verlauf_mittel"), (KEY_CENTER, "verlauf_mitte")];
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -288,7 +294,26 @@ struct Interval {
     count: u32,
     next_at: Instant,
     folder: PathBuf,
+    /// failures in a row; one hiccup of a network drive must not end the series
+    failed: u32,
 }
+
+/// The camera vanished while it was in use; it is looked for until it is back.
+struct Outage {
+    device: DeviceInfo,
+    since: Instant,
+    next_try: Instant,
+    /// an attempt is running in the camera thread
+    trying: bool,
+}
+
+const RETRY_EVERY: Duration = Duration::from_secs(3);
+/// Tools allowed at the same time.
+const MAX_TOOLS: usize = 16;
+/// Recordings stop cleanly before the drive is completely full …
+const DISK_STOP: u64 = 200 << 20;
+/// … and a warning comes earlier.
+const DISK_WARN: u64 = 2 << 30;
 
 #[derive(PartialEq, Clone, Copy)]
 enum RangeMode {
@@ -408,6 +433,27 @@ pub struct ThermoApp {
     file_origin: Option<chrono::DateTime<chrono::Local>>,
     curve_for: Option<String>,
 
+    /// Folder for settings and recovery notes; `None` = keep nothing (screenshot mode).
+    data_dir: Option<PathBuf>,
+    default_settings: String,
+    saved_settings: String,
+    settings_checked: Instant,
+    reset_ask: bool,
+    marker: Option<Marker>,
+    recovered: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+
+    /// The camera last connected, for finding it again.
+    cam_device: Option<DeviceInfo>,
+    /// A connection was asked for and not cancelled since.
+    expect_open: bool,
+    outage: Option<Outage>,
+    last_cam_frame: Instant,
+    /// Problem shown in a strip at the top until it is dismissed.
+    notice: Option<String>,
+    disk_free: Option<u64>,
+    disk_checked: Option<Instant>,
+    disk_warned: bool,
+
     screenshot: Option<PathBuf>,
     frames_drawn: u32,
     shot_requested: bool,
@@ -424,6 +470,14 @@ impl ThermoApp {
         let ctx = cc.egui_ctx.clone();
         setup_style(&ctx);
         let worker = CameraWorker::start(ctx.clone());
+        // WBS_DATA=<folder>: use this folder for settings (test); screenshots otherwise use none
+        let data_dir = std::env::var_os("WBS_DATA")
+            .map(PathBuf::from)
+            .or_else(|| if screenshot.is_none() { settings::data_dir() } else { None });
+        Self::build(ctx, screenshot, worker, data_dir)
+    }
+
+    fn build(ctx: egui::Context, screenshot: Option<PathBuf>, worker: CameraWorker, data_dir: Option<PathBuf>) -> Self {
         // WBS_LIVE=1 together with --screenshot: search and connect the real camera first (manual test).
         let live_test = std::env::var_os("WBS_LIVE").is_some();
         let screenshot_mode = screenshot.is_some() && !live_test;
@@ -507,6 +561,7 @@ impl ThermoApp {
                 count: 0,
                 next_at: Instant::now(),
                 folder: PathBuf::new(),
+                failed: 0,
             },
             video: None,
             video_csv: None,
@@ -541,6 +596,21 @@ impl ThermoApp {
             egui_ctx: ctx.clone(),
             file_origin: None,
             curve_for: None,
+            data_dir,
+            default_settings: String::new(),
+            saved_settings: String::new(),
+            settings_checked: Instant::now(),
+            reset_ask: false,
+            marker: None,
+            recovered: None,
+            cam_device: None,
+            expect_open: false,
+            outage: None,
+            last_cam_frame: Instant::now(),
+            notice: None,
+            disk_free: None,
+            disk_checked: None,
+            disk_warned: false,
             screenshot,
             frames_drawn: 0,
             shot_requested: false,
@@ -554,11 +624,20 @@ impl ThermoApp {
             s.visible = false;
         }
         app.add_demo_tools();
-        app.prefill_demo_history(90.0);
         app.log("Programm gestartet");
-        // WBS_TAB=can: open the CAN tab (screenshot test)
-        if std::env::var("WBS_TAB").map(|v| v == "can").unwrap_or(false) {
-            app.tab = Tab::Can;
+        app.start_data_dir();
+        app.prefill_demo_history(90.0);
+        // WBS_TAB=can|aufnahme|bild|emission: open that tab (screenshot test)
+        match std::env::var("WBS_TAB").as_deref() {
+            Ok("can") => app.tab = Tab::Can,
+            Ok("aufnahme") => app.tab = Tab::Capture,
+            Ok("bild") => app.tab = Tab::Image,
+            Ok("emission") => app.tab = Tab::Emission,
+            _ => {}
+        }
+        // WBS_NOTICE=<text>: show the problem strip (screenshot test)
+        if let Ok(t) = std::env::var("WBS_NOTICE") {
+            app.notice = Some(t);
         }
         // WBS_SHAPES=1: add a circle and a polygon and open the area menu (screenshot test)
         if std::env::var_os("WBS_SHAPES").is_some() {
@@ -598,6 +677,300 @@ impl ThermoApp {
         let line = format!("{}  {}", chrono::Local::now().format("%H:%M:%S"), msg.into());
         self.events.push_front(line);
         self.events.truncate(300);
+    }
+
+    /// Something went wrong that the user must not miss.
+    fn alert(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.log(format!("⚠ {msg}"));
+        self.notice = Some(msg);
+    }
+
+    // ------------------------------------------------------------ settings and recovery
+
+    /// Reads the settings and completes recordings a crash has left behind.
+    fn start_data_dir(&mut self) {
+        self.default_settings = self.settings_text();
+        let Some(dir) = self.data_dir.clone() else { return };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.log(format!("Einstellungen können nicht gespeichert werden: {e}"));
+            self.data_dir = None;
+            return;
+        }
+        match settings::load(&dir.join(SETTINGS_FILE)) {
+            Loaded::Missing => {}
+            Loaded::Values(v) => {
+                let bad = self.apply_settings(v);
+                self.log("Einstellungen vom letzten Mal geladen");
+                if !bad.is_empty() {
+                    self.log(format!("Unbrauchbare Einstellungen übergangen: {}", bad.join(", ")));
+                }
+            }
+            Loaded::Damaged(aside) => {
+                self.alert(format!("Die Einstellungen waren beschädigt, es gelten die Vorgaben. Alte Datei: {}", aside.display()))
+            }
+        }
+        self.saved_settings = self.settings_text();
+        self.marker = Some(Marker::new(&dir));
+        // checking a long video takes a moment, so not on this thread
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        let _ = std::thread::Builder::new().name("rettung".into()).spawn(move || {
+            let _ = tx.send(recover(&dir));
+            ctx.request_repaint();
+        });
+        self.recovered = Some(rx);
+    }
+
+    /// Everything that is kept until the next start. Not kept on purpose: the password of the
+    /// remote control and whether stream, remote control or CAN output were on.
+    fn settings_text(&self) -> String {
+        let mut l = Lines::new();
+        l.put("palette", Palette::ALL.iter().position(|p| *p == self.palette).unwrap_or(0));
+        l.put("bereich_fest", yes_no(self.range_mode == RangeMode::Manual));
+        l.put("bereich_von", self.man_lo);
+        l.put("bereich_bis", self.man_hi);
+        l.put("weichzeichnen", yes_no(self.smooth_view));
+        l.put("rauschfilter", self.noise_filter);
+        l.put("drehung", self.rotation);
+        l.put("spiegeln_h", yes_no(self.flip_h));
+        l.put("spiegeln_v", yes_no(self.flip_v));
+        l.put("marke_max", yes_no(self.show_max));
+        l.put("marke_min", yes_no(self.show_min));
+        l.put("marke_mitte", yes_no(self.show_center));
+        l.put("isotherme", yes_no(self.iso_on));
+        l.put("isotherme_ab", self.iso_above);
+        l.put("isotherme_farbe", hex(self.iso_color));
+        l.put("einheit", self.unit.label());
+        let e = &self.emission;
+        l.put("emissionsgrad", e.emissivity);
+        l.put("material", self.material.unwrap_or(""));
+        l.put("reflektiert", e.reflected_c);
+        l.put("luft", e.ambient_c);
+        l.put("entfernung", e.distance_m);
+        l.put("feuchte", e.humidity);
+        l.put("offset", e.offset_c);
+        l.put("verlauf_abstand", self.sample_every);
+        for (key, name) in HISTORY_KEYS {
+            l.put(name, yes_no(self.history.series.iter().any(|s| s.key == key && s.visible)));
+        }
+        l.put("ordner", self.out_dir.display());
+        l.put("csv_deutsch", yes_no(self.csv_german));
+        l.put("foto_groesse", self.photo_scale);
+        l.put("foto_rohdaten", yes_no(self.photo_raw));
+        l.put("foto_tabelle", yes_no(self.photo_csv));
+        l.put("foto_werkzeuge", yes_no(self.photo_marks));
+        l.put("schrift_werte", yes_no(self.cap_labels));
+        l.put("schrift_skala", yes_no(self.cap_scale));
+        l.put("schrift_info", yes_no(self.cap_info));
+        l.put("intervall_alle", self.interval.every_s);
+        l.put("intervall_anzahl", self.interval.max_count);
+        l.put("video_groesse", self.video_scale);
+        l.put("video_messwerte", yes_no(self.video_with_csv));
+        l.put("protokoll_alle", self.log_every);
+        l.put("stream_port", self.stream_port);
+        l.put("stream_netzwerk", yes_no(self.stream_network));
+        l.put("stream_bilder", self.stream_fps);
+        l.put("stream_groesse", self.stream_scale);
+        l.put("can_kanal", self.can_channel);
+        l.put("can_baudrate", self.can_baud);
+        l.put("can_basis_id", self.can_base_id);
+        l.put("can_extended", yes_no(self.can_extended));
+        l.put("can_zyklus", self.can_cycle_ms);
+        l.put("werkzeuge", self.tools.len());
+        for t in &self.tools {
+            l.put("werkzeug", tool_to_text(t));
+        }
+        l.text()
+    }
+
+    /// Takes over settings; returns the names of those that were unusable.
+    fn apply_settings(&mut self, mut v: Values) -> Vec<String> {
+        let v = &mut v;
+        let mut pal = Palette::ALL.iter().position(|p| *p == self.palette).unwrap_or(0);
+        v.num("palette", &mut pal, 0, Palette::ALL.len() - 1);
+        self.palette = Palette::ALL[pal];
+        let mut fixed = self.range_mode == RangeMode::Manual;
+        v.flag("bereich_fest", &mut fixed);
+        self.range_mode = if fixed { RangeMode::Manual } else { RangeMode::Auto };
+        v.num("bereich_von", &mut self.man_lo, -300.0, 5000.0);
+        v.num("bereich_bis", &mut self.man_hi, -300.0, 5000.0);
+        v.flag("weichzeichnen", &mut self.smooth_view);
+        v.num("rauschfilter", &mut self.noise_filter, 0, 3);
+        v.num("drehung", &mut self.rotation, 0, 3);
+        v.flag("spiegeln_h", &mut self.flip_h);
+        v.flag("spiegeln_v", &mut self.flip_v);
+        v.flag("marke_max", &mut self.show_max);
+        v.flag("marke_min", &mut self.show_min);
+        v.flag("marke_mitte", &mut self.show_center);
+        v.flag("isotherme", &mut self.iso_on);
+        v.num("isotherme_ab", &mut self.iso_above, -300.0, 5000.0);
+        v.read("isotherme_farbe", &mut self.iso_color, from_hex);
+        v.read("einheit", &mut self.unit, |t| {
+            [TempUnit::Celsius, TempUnit::Fahrenheit, TempUnit::Kelvin].into_iter().find(|u| u.label() == t)
+        });
+        let e = &mut self.emission;
+        v.num("emissionsgrad", &mut e.emissivity, 0.01, 1.0);
+        v.num("reflektiert", &mut e.reflected_c, -273.0, 5000.0);
+        v.num("luft", &mut e.ambient_c, -273.0, 5000.0);
+        v.num("entfernung", &mut e.distance_m, 0.0, 100.0);
+        v.num("feuchte", &mut e.humidity, 0.0, 1.0);
+        v.num("offset", &mut e.offset_c, -20.0, 20.0);
+        self.material = v.text("material").and_then(|m| MATERIALS.iter().find(|x| x.0 == m)).map(|x| x.0);
+        v.num("verlauf_abstand", &mut self.sample_every, 0.1, 10.0);
+        for (key, name) in HISTORY_KEYS {
+            if let Some(s) = self.history.series.iter_mut().find(|s| s.key == key) {
+                v.flag(name, &mut s.visible);
+            }
+        }
+        v.read("ordner", &mut self.out_dir, |t| Some(PathBuf::from(t)).filter(|p| p.is_absolute()));
+        self.out_dir_text = self.out_dir.display().to_string();
+        v.flag("csv_deutsch", &mut self.csv_german);
+        v.one_of("foto_groesse", &mut self.photo_scale, &[1, 2, 4, 6]);
+        v.flag("foto_rohdaten", &mut self.photo_raw);
+        v.flag("foto_tabelle", &mut self.photo_csv);
+        v.flag("foto_werkzeuge", &mut self.photo_marks);
+        v.flag("schrift_werte", &mut self.cap_labels);
+        v.flag("schrift_skala", &mut self.cap_scale);
+        v.flag("schrift_info", &mut self.cap_info);
+        v.num("intervall_alle", &mut self.interval.every_s, 0.5, 86400.0);
+        v.num("intervall_anzahl", &mut self.interval.max_count, 0, 100_000);
+        v.one_of("video_groesse", &mut self.video_scale, &[1, 2, 3, 4]);
+        v.flag("video_messwerte", &mut self.video_with_csv);
+        v.num("protokoll_alle", &mut self.log_every, 0.0, 3600.0);
+        v.num("stream_port", &mut self.stream_port, 1024, 65535);
+        v.flag("stream_netzwerk", &mut self.stream_network);
+        v.one_of("stream_bilder", &mut self.stream_fps, &[2.0, 5.0, 10.0, 15.0, 25.0]);
+        v.one_of("stream_groesse", &mut self.stream_scale, &[1, 2, 3]);
+        v.num("can_kanal", &mut self.can_channel, 1, 8);
+        let bauds: Vec<u32> = can::BAUDRATES.iter().map(|b| b.0).collect();
+        v.one_of("can_baudrate", &mut self.can_baud, &bauds);
+        v.num("can_basis_id", &mut self.can_base_id, 0, 0x1FFF_FFFF);
+        self.can_id_text = format!("{:X}", self.can_base_id);
+        v.flag("can_extended", &mut self.can_extended);
+        v.num("can_zyklus", &mut self.can_cycle_ms, 10, 10_000);
+        if v.text("werkzeuge").is_some() {
+            for id in self.tools.iter().map(|t| t.id).collect::<Vec<_>>() {
+                for k in tool_keys(id) {
+                    self.history.remove(k);
+                }
+            }
+            self.tools.clear();
+            self.selected_tool = None;
+            self.analysis_region = None;
+            let (w, h) = if self.rotation % 2 == 1 { (SENSOR_H, SENSOR_W) } else { (SENSOR_W, SENSOR_H) };
+            for line in v.all("werkzeug").into_iter().take(MAX_TOOLS) {
+                let Some(saved) = tool_from_text(&line) else {
+                    v.bad.push(format!("Messwerkzeug „{}“", line.chars().take(30).collect::<String>()));
+                    continue;
+                };
+                self.add_tool(saved.shape);
+                let t = self.tools.last_mut().unwrap();
+                *t = Tool { id: t.id, ..saved };
+                clamp_shape(&mut t.shape, w as f32, h as f32);
+            }
+        }
+        std::mem::take(&mut v.bad)
+    }
+
+    /// Saves changed settings; `now` = without waiting for the usual pause.
+    fn settings_tick(&mut self, now: bool) {
+        if !now && self.settings_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.settings_checked = Instant::now();
+        let Some(dir) = &self.data_dir else { return };
+        let text = self.settings_text();
+        if text == self.saved_settings {
+            return;
+        }
+        let r = write_whole(&dir.join(SETTINGS_FILE), text.as_bytes());
+        self.saved_settings = text; // after an error try again only with the next change
+        if let Err(e) = r {
+            self.log(format!("⚠ Einstellungen nicht gespeichert: {e}"));
+        }
+    }
+
+    fn reset_settings(&mut self) {
+        if let Some(v) = Values::parse(&self.default_settings) {
+            self.apply_settings(v);
+            self.log("Alle Einstellungen zurückgesetzt");
+        }
+    }
+
+    /// Files being written right now.
+    fn open_recordings(&self) -> Vec<PathBuf> {
+        let mut v = self.video.as_ref().map(|v| v.parts()).unwrap_or_default();
+        v.extend(self.video_csv.as_ref().map(|(l, _)| l.path.clone()));
+        v.extend(self.raw_rec.as_ref().map(|r| r.path.clone()));
+        v.extend(self.logger.as_ref().map(|(l, _)| l.path.clone()));
+        v
+    }
+
+    fn data_tick(&mut self) {
+        let files = self.open_recordings();
+        if let Some(m) = &mut self.marker {
+            m.update(files);
+        }
+        let msgs = self.recovered.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(msgs) = msgs {
+            self.recovered = None;
+            match msgs.len() {
+                0 => {}
+                1 => self.alert(msgs[0].clone()),
+                n => {
+                    for m in msgs {
+                        self.log(m);
+                    }
+                    self.alert(format!("{n} Aufnahmen nach unerwartetem Programmende geprüft – Einzelheiten unter „Ereignisse“"));
+                }
+            }
+        }
+        self.settings_tick(false);
+    }
+
+    // ------------------------------------------------------------ disk space
+
+    fn is_recording(&self) -> bool {
+        self.video.is_some() || self.raw_rec.is_some() || self.logger.is_some() || self.interval.active
+    }
+
+    fn disk_tick(&mut self) {
+        if !self.is_recording() && self.tab != Tab::Capture {
+            return;
+        }
+        if self.disk_checked.map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false) {
+            return;
+        }
+        self.disk_checked = Some(Instant::now());
+        self.check_disk(free_space(&self.out_dir));
+    }
+
+    /// Warns when space runs short and ends recordings while they can still be closed properly.
+    fn check_disk(&mut self, free: Option<u64>) {
+        self.disk_free = free;
+        let Some(free) = free else { return };
+        if !self.is_recording() {
+            self.disk_warned = false;
+        } else if free < DISK_STOP {
+            self.interval.active = false;
+            self.stop_video();
+            self.stop_raw_recording("beendet");
+            self.stop_logger();
+            self.alert(format!("Datenträger fast voll (noch {}) – alle Aufnahmen wurden beendet und gespeichert", fmt_bytes(free)));
+        } else if free < DISK_WARN && !self.disk_warned {
+            self.disk_warned = true;
+            self.alert(format!("Der Speicherplatz wird knapp: noch {} frei", fmt_bytes(free)));
+        }
+    }
+
+    /// Target folder for a longer recording; refuses when the drive is nearly full.
+    fn recording_dir(&mut self) -> Result<PathBuf, String> {
+        let dir = self.ensure_out_dir()?;
+        match free_space(&dir) {
+            Some(f) if f < DISK_STOP => Err(format!("Datenträger fast voll (noch {} frei) – Aufnahme nicht gestartet", fmt_bytes(f))),
+            _ => Ok(dir),
+        }
     }
 
     fn csv_style(&self) -> CsvStyle {
@@ -710,6 +1083,8 @@ impl ThermoApp {
         }
         self.source = Source::None;
         self.ema = None;
+        self.expect_open = false;
+        self.outage = None;
     }
 
     fn start_demo(&mut self, ctx: &egui::Context) {
@@ -722,7 +1097,39 @@ impl ThermoApp {
     fn connect_device(&mut self, d: DeviceInfo) {
         self.stop_source();
         self.status = format!("Verbinde mit „{}“ …", d.name);
+        self.cam_device = Some(d.clone());
+        self.expect_open = true;
         self.worker.send(CamCmd::Open(d));
+    }
+
+    /// The camera is gone although nobody disconnected it: keep recordings and curve, look
+    /// for it again.
+    fn camera_lost(&mut self) {
+        self.source = Source::None;
+        self.ema = None;
+        self.frame_times.clear();
+        self.history.push(self.now_s(), &[]); // gap in the curve
+        let Some(device) = self.cam_device.clone() else {
+            self.status = "Kamera getrennt".into();
+            return;
+        };
+        self.status = "Kamera getrennt – wird gesucht".into();
+        self.log(if self.is_recording() {
+            "⚠ Kamera getrennt – laufende Aufnahmen bleiben offen und gehen weiter, sobald sie wieder da ist"
+        } else {
+            "⚠ Kamera getrennt – sie wird gesucht und wieder verbunden"
+        });
+        self.expect_open = true;
+        self.outage = Some(Outage { device, since: Instant::now(), next_try: Instant::now() + RETRY_EVERY, trying: false });
+    }
+
+    fn outage_tick(&mut self, ctx: &egui::Context) {
+        let Some(o) = &mut self.outage else { return };
+        if !o.trying && Instant::now() >= o.next_try {
+            o.trying = true;
+            self.worker.send(CamCmd::Reopen(o.device.clone()));
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn open_playback(&mut self) {
@@ -768,9 +1175,22 @@ impl ThermoApp {
             } else {
                 format!("Serie aus {} Dateien", raws.len())
             };
-            let store = if raws.len() == 1 { RawReader::open(&raws[0]).map(FrameStore::File) } else { load_raw_series(&raws) };
+            let store = if raws.len() == 1 {
+                RawReader::open(&raws[0]).map(|r| {
+                    let note = r.cut_off.then(|| "Die Aufnahme wurde unterbrochen: Das letzte, halbe Bild wird weggelassen".to_string());
+                    (FrameStore::File(r), note.into_iter().collect())
+                })
+            } else {
+                load_raw_series(&raws)
+            };
             match store {
-                Ok(store) => {
+                Ok((store, notes)) => {
+                    for n in notes.iter().take(20) {
+                        self.log(format!("⚠ {n}"));
+                    }
+                    if notes.len() > 20 {
+                        self.log(format!("⚠ … und {} weitere", notes.len() - 20));
+                    }
                     // series: first photo was taken when it was saved; a recording ends when its file was last written
                     let mut sorted = raws.clone();
                     sorted.sort();
@@ -778,7 +1198,7 @@ impl ThermoApp {
                     self.file_origin = file_time(&sorted[0]).map(|t| t - chrono::Duration::milliseconds(back.round() as i64));
                     self.start_file_source(store, label)
                 }
-                Err(e) => self.log(format!("Öffnen fehlgeschlagen: {e}")),
+                Err(e) => self.alert(format!("Öffnen fehlgeschlagen: {e}")),
             }
         } else {
             // temperatures need the settings they were calculated with → ask first
@@ -809,7 +1229,7 @@ impl ThermoApp {
             }
         }
         if frames.is_empty() {
-            return;
+            return self.alert("Keine der Tabellen ließ sich öffnen – Gründe stehen unter „Ereignisse“");
         }
         let label = if names.len() == 1 { names[0].clone() } else { format!("{} CSV-Tabellen", names.len()) };
         // show the table with the settings it was saved with; from here on they can be changed
@@ -907,48 +1327,70 @@ impl ThermoApp {
         k
     }
 
+    fn camera_msg(&mut self, msg: CamMsg) {
+        match msg {
+            CamMsg::Devices(list) => {
+                self.probing = false;
+                let n_th = list.iter().filter(|d| d.thermal).count();
+                self.log(format!("{} Kamera(s) gefunden, davon {} Wärmebildkamera(s)", list.len(), n_th));
+                self.devices = list;
+                if let Some((i, d)) = self.devices.iter().enumerate().find(|(_, d)| d.thermal) {
+                    self.selected_src = i + 1;
+                    if self.auto_connect && matches!(self.source, Source::Demo(_)) {
+                        let d = d.clone();
+                        self.connect_device(d);
+                    }
+                } else if matches!(self.source, Source::Demo(_)) {
+                    self.status = "Keine Wärmebildkamera gefunden – Demo-Modus".into();
+                }
+            }
+            CamMsg::Opened(name) => {
+                if !self.expect_open {
+                    // cancelled in the meantime (e.g. a file was opened)
+                    self.worker.send(CamCmd::Close);
+                    return;
+                }
+                self.expect_open = false;
+                self.last_cam_frame = Instant::now();
+                self.status = format!("Live: {name}");
+                if let Some(o) = self.outage.take() {
+                    self.log(format!("Kamera wieder verbunden nach {} s: {name}", o.since.elapsed().as_secs()));
+                } else {
+                    self.log(format!("Kamera verbunden: {name}"));
+                    self.history.clear();
+                }
+                self.source = Source::Camera(name);
+            }
+            CamMsg::StillMissing => {
+                if let Some(o) = &mut self.outage {
+                    o.trying = false;
+                    o.next_try = Instant::now() + RETRY_EVERY;
+                }
+            }
+            CamMsg::Frame(f) => {
+                if matches!(self.source, Source::Camera(_)) {
+                    self.last_cam_frame = Instant::now();
+                    self.incoming(f);
+                }
+            }
+            CamMsg::Closed => {
+                if matches!(self.source, Source::Camera(_)) {
+                    self.camera_lost();
+                }
+            }
+            CamMsg::Error(e) => {
+                self.status = e.clone();
+                self.log(e);
+            }
+        }
+    }
+
     fn poll_sources(&mut self, ctx: &egui::Context) {
         // camera worker messages
         while let Ok(msg) = self.worker.rx.try_recv() {
-            match msg {
-                CamMsg::Devices(list) => {
-                    self.probing = false;
-                    let n_th = list.iter().filter(|d| d.thermal).count();
-                    self.log(format!("{} Kamera(s) gefunden, davon {} Wärmebildkamera(s)", list.len(), n_th));
-                    self.devices = list;
-                    if let Some((i, d)) = self.devices.iter().enumerate().find(|(_, d)| d.thermal) {
-                        self.selected_src = i + 1;
-                        if self.auto_connect && matches!(self.source, Source::Demo(_)) {
-                            let d = d.clone();
-                            self.connect_device(d);
-                        }
-                    } else if matches!(self.source, Source::Demo(_)) {
-                        self.status = "Keine Wärmebildkamera gefunden – Demo-Modus".into();
-                    }
-                }
-                CamMsg::Opened(name) => {
-                    self.log(format!("Kamera verbunden: {name}"));
-                    self.status = format!("Live: {name}");
-                    self.source = Source::Camera(name);
-                    self.history.clear();
-                }
-                CamMsg::Frame(f) => {
-                    if matches!(self.source, Source::Camera(_)) {
-                        self.incoming(f);
-                    }
-                }
-                CamMsg::Closed => {
-                    if matches!(self.source, Source::Camera(_)) {
-                        self.source = Source::None;
-                        self.status = "Kamera getrennt".into();
-                    }
-                }
-                CamMsg::Error(e) => {
-                    self.status = e.clone();
-                    self.log(e);
-                }
-            }
+            self.camera_msg(msg);
         }
+        self.outage_tick(ctx);
         // demo frames
         let mut demo_frames = Vec::new();
         if let Source::Demo(d) = &self.source {
@@ -962,14 +1404,19 @@ impl ThermoApp {
         // playback
         let dt = ctx.input(|i| i.stable_dt).min(0.2) as f64;
         let mut next: Option<ThermalFrame> = None;
+        let mut failed = None;
         if let Source::Playback(p) = &mut self.source {
             if p.playing {
                 p.pos_ms += dt * 1000.0 * p.speed as f64;
                 let idx = p.store.index_at(p.pos_ms);
                 if idx != p.index {
                     p.index = idx;
-                    if let Ok((_, f)) = p.store.read(idx) {
-                        next = Some(f);
+                    match p.store.read(idx) {
+                        Ok((_, f)) => next = Some(f),
+                        Err(e) => {
+                            p.playing = false;
+                            failed = Some(e);
+                        }
                     }
                 }
                 if p.pos_ms >= p.store.duration_ms() {
@@ -977,6 +1424,9 @@ impl ThermoApp {
                 }
                 ctx.request_repaint();
             }
+        }
+        if let Some(e) = failed {
+            self.alert(format!("Die Aufnahme ist nicht mehr lesbar: {e}"));
         }
         if let Some(f) = next {
             self.incoming_from_file(f);
@@ -1004,9 +1454,6 @@ impl ThermoApp {
 
     /// A new frame from the camera or the demo.
     fn incoming(&mut self, raw: ThermalFrame) {
-        if self.frozen {
-            return;
-        }
         let now = Instant::now();
         self.frame_times.push_back(now);
         while let Some(f) = self.frame_times.front() {
@@ -1017,14 +1464,17 @@ impl ThermoApp {
             }
         }
         let f = raw.transformed(self.rotation, self.flip_h, self.flip_v);
-        let mut stop_raw = false;
-        if let Some(r) = &mut self.raw_rec {
-            if !r.push(&f) {
-                stop_raw = true;
+        // the raw recording goes on behind a still picture
+        match self.raw_rec.as_mut().map(|r| r.push(&f)) {
+            Some(Ok(false)) => self.stop_raw_recording("beendet (Bildgröße geändert)"),
+            Some(Err(e)) => {
+                let kept = self.raw_rec.take().map(|r| format!("{} Bilder in {}", r.frames, r.path.display())).unwrap_or_default();
+                self.alert(format!("Rohdaten-Aufzeichnung abgebrochen: {e} – gespeichert sind {kept}"));
             }
+            _ => {}
         }
-        if stop_raw {
-            self.stop_raw_recording("Bildgröße geändert");
+        if self.frozen {
+            return;
         }
         // temporal noise filter on the raw values
         let alpha = match self.noise_filter {
@@ -1240,14 +1690,24 @@ impl ThermoApp {
         };
         if due {
             let row = self.logger.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
+            let mut r = Ok(());
             if let (Some(row), Some((lg, _))) = (row, &mut self.logger) {
-                lg.row(&row, &st);
+                r = lg.row(&row, &st);
                 self.last_log = Some(Instant::now());
+            }
+            if let Err(e) = r {
+                self.logger = None;
+                self.alert(format!("Temperatur-Protokoll abgebrochen: {e}"));
             }
         }
         let row = self.video_csv.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
+        let mut r = Ok(());
         if let (Some(row), Some((lg, _))) = (row, &mut self.video_csv) {
-            lg.row(&row, &st);
+            r = lg.row(&row, &st);
+        }
+        if let Err(e) = r {
+            self.video_csv = None;
+            self.alert(format!("Messwerte zum Video abgebrochen: {e}"));
         }
     }
 
@@ -1905,12 +2365,18 @@ impl ThermoApp {
         if self.video.is_some() {
             let img = self.render_capture(self.video_scale, true);
             let mut stop = false;
+            let mut failed = None;
             if let Some(v) = &mut self.video {
                 if (img.width(), img.height()) == v.size {
-                    v.push(img);
+                    failed = v.push(img).err();
                 } else {
                     stop = true;
                 }
+            }
+            if let Some(e) = failed {
+                self.video = None;
+                self.stop_video(); // closes the table of values
+                self.alert(format!("Video-Aufnahme abgebrochen: {e}"));
             }
             if stop {
                 self.stop_video();
@@ -1924,10 +2390,18 @@ impl ThermoApp {
             let dir = self.interval.folder.clone();
             let base = format!("bild_{:05}_{}", self.interval.count, chrono::Local::now().format("%H-%M-%S"));
             if let Err(e) = self.save_photo_to(&dir, &base) {
-                self.log(format!("Intervall-Foto fehlgeschlagen: {e}"));
-                self.interval.active = false;
+                self.interval.count -= 1;
+                self.interval.failed += 1;
+                if self.interval.failed >= 3 {
+                    self.interval.active = false;
+                    self.alert(format!("Intervall-Serie nach {} Fotos abgebrochen, dreimal kein Foto möglich: {e}", self.interval.count));
+                } else {
+                    self.log(format!("⚠ Intervall-Foto fehlgeschlagen: {e}"));
+                }
+            } else {
+                self.interval.failed = 0;
             }
-            if self.interval.max_count > 0 && self.interval.count >= self.interval.max_count {
+            if self.interval.active && self.interval.max_count > 0 && self.interval.count >= self.interval.max_count {
                 self.interval.active = false;
                 self.log(format!("Intervall-Serie fertig: {} Fotos", self.interval.count));
             }
@@ -1939,6 +2413,7 @@ impl ThermoApp {
     fn save_photo_to(&mut self, dir: &std::path::Path, base: &str) -> Result<String, String> {
         let Some(f) = self.frame.clone() else { return Err("noch kein Bild".into()) };
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let base = free_base(dir, base, &[".png", ".tcraw", "_temperaturen.csv"]);
         let img = self.render_capture(self.photo_scale, self.photo_marks);
         let png = dir.join(format!("{base}.png"));
         save_png(&img, &png)?;
@@ -1957,10 +2432,10 @@ impl ThermoApp {
                 let base = timestamp_name("foto");
                 match self.save_photo_to(&dir, &base) {
                     Ok(p) => self.log(format!("Foto gespeichert: {p}")),
-                    Err(e) => self.log(format!("Foto fehlgeschlagen: {e}")),
+                    Err(e) => self.alert(format!("Foto fehlgeschlagen: {e}")),
                 }
             }
-            Err(e) => self.log(e),
+            Err(e) => self.alert(e),
         }
     }
 
@@ -1970,16 +2445,17 @@ impl ThermoApp {
             self.log(format!("Intervall-Fotos gestoppt ({} Fotos)", self.interval.count));
             return;
         }
-        match self.ensure_out_dir() {
+        match self.recording_dir() {
             Ok(dir) => {
-                let folder = dir.join(timestamp_name("intervall"));
+                let folder = dir.join(free_base(&dir, &timestamp_name("intervall"), &[""]));
                 self.interval.folder = folder.clone();
                 self.interval.count = 0;
+                self.interval.failed = 0;
                 self.interval.active = true;
                 self.interval.next_at = Instant::now();
                 self.log(format!("Intervall-Fotos alle {} s → {}", fmt_num(self.interval.every_s, 1), folder.display()));
             }
-            Err(e) => self.log(e),
+            Err(e) => self.alert(e),
         }
     }
 
@@ -1988,12 +2464,12 @@ impl ThermoApp {
             self.stop_video();
             return;
         }
-        let dir = match self.ensure_out_dir() {
+        let dir = match self.recording_dir() {
             Ok(d) => d,
-            Err(e) => return self.log(e),
+            Err(e) => return self.alert(e),
         };
         let size = self.render_capture(self.video_scale, true).dimensions();
-        let base = timestamp_name("video");
+        let base = free_base(&dir, &timestamp_name("video"), &[".avi", "_messwerte.csv"]);
         let path = dir.join(format!("{base}.avi"));
         match VideoRecorder::start(path.clone(), size.0, size.1) {
             Ok(v) => {
@@ -2008,21 +2484,30 @@ impl ThermoApp {
                     }
                 }
             }
-            Err(e) => self.log(format!("Video fehlgeschlagen: {e}")),
+            Err(e) => self.alert(format!("Video fehlgeschlagen: {e}")),
         }
     }
 
     fn stop_video(&mut self) {
         if let Some(v) = self.video.take() {
-            let path = v.path.clone();
-            let frames = v.frames;
+            let (frames, dropped) = (v.frames, v.dropped);
+            let parts = v.parts();
             match v.finish() {
-                Ok(()) => self.log(format!("Video gespeichert ({frames} Bilder): {}", path.display())),
-                Err(e) => self.log(format!("Video-Fehler: {e}")),
+                Ok(()) => {
+                    let first = parts.first().map(|p| p.display().to_string()).unwrap_or_default();
+                    let more = if parts.len() > 1 { format!(" in {} Teilen", parts.len()) } else { String::new() };
+                    self.log(format!("Video gespeichert ({frames} Bilder{more}): {first}"));
+                    if dropped > 0 {
+                        self.log(format!("{dropped} Bilder ausgelassen, weil der PC nicht nachkam"));
+                    }
+                }
+                Err(e) => self.alert(format!("Video-Fehler: {e}")),
             }
         }
         if let Some((l, _)) = self.video_csv.take() {
-            l.finish();
+            if let Err(e) = l.finish() {
+                self.alert(format!("Messwerte zum Video unvollständig: {e}"));
+            }
         }
     }
 
@@ -2031,50 +2516,59 @@ impl ThermoApp {
             self.stop_raw_recording("gestoppt");
             return;
         }
-        let dir = match self.ensure_out_dir() {
+        let dir = match self.recording_dir() {
             Ok(d) => d,
-            Err(e) => return self.log(e),
+            Err(e) => return self.alert(e),
         };
         let (w, h) = self.frame_size();
-        let path = dir.join(format!("{}.tcraw", timestamp_name("rohdaten")));
+        let path = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohdaten"), &[".tcraw"])));
         match RawWriter::create(path.clone(), w, h) {
             Ok(r) => {
                 self.raw_rec = Some(r);
                 self.log(format!("Rohdaten-Aufzeichnung gestartet: {}", path.display()));
             }
-            Err(e) => self.log(format!("Rohdaten-Aufzeichnung fehlgeschlagen: {e}")),
+            Err(e) => self.alert(format!("Rohdaten-Aufzeichnung fehlgeschlagen: {e}")),
         }
     }
 
     fn stop_raw_recording(&mut self, why: &str) {
         if let Some(r) = self.raw_rec.take() {
             let msg = format!("Rohdaten-Aufzeichnung {why}: {} Bilder, {}", r.frames, r.path.display());
-            r.finish();
-            self.log(msg);
+            match r.finish() {
+                Ok(()) => self.log(msg),
+                Err(e) => self.alert(format!("{msg} – die letzten Bilder fehlen: {e}")),
+            }
+        }
+    }
+
+    fn stop_logger(&mut self) {
+        if let Some((l, _)) = self.logger.take() {
+            let msg = format!("Protokoll beendet: {} Zeilen, {}", l.rows, l.path.display());
+            match l.finish() {
+                Ok(()) => self.log(msg),
+                Err(e) => self.alert(format!("{msg} – die letzten Zeilen fehlen: {e}")),
+            }
         }
     }
 
     fn toggle_logger(&mut self) {
-        if let Some((l, _)) = self.logger.take() {
-            let msg = format!("Protokoll beendet: {} Zeilen, {}", l.rows, l.path.display());
-            l.finish();
-            self.log(msg);
-            return;
+        if self.logger.is_some() {
+            return self.stop_logger();
         }
-        let dir = match self.ensure_out_dir() {
+        let dir = match self.recording_dir() {
             Ok(d) => d,
-            Err(e) => return self.log(e),
+            Err(e) => return self.alert(e),
         };
         let ids: Vec<u32> = self.tools.iter().map(|t| t.id).collect();
         let header = self.csv_header(&ids);
-        let path = dir.join(format!("{}.csv", timestamp_name("temperaturverlauf")));
+        let path = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("temperaturverlauf"), &[".csv"])));
         match CsvLogger::create(path.clone(), &header, &self.csv_style()) {
             Ok(l) => {
                 self.logger = Some((l, ids));
                 self.last_log = None;
                 self.log(format!("Temperatur-Protokoll gestartet: {}", path.display()));
             }
-            Err(e) => self.log(format!("Protokoll fehlgeschlagen: {e}")),
+            Err(e) => self.alert(format!("Protokoll fehlgeschlagen: {e}")),
         }
     }
 
@@ -2095,7 +2589,7 @@ impl ThermoApp {
             Err(e) => return self.log(e),
         };
         let st = self.csv_style();
-        let path = dir.join(format!("{}.csv", timestamp_name("verlauf_export")));
+        let path = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("verlauf_export"), &[".csv"])));
         let mut header = vec!["Zeit".to_string(), "Millisekunden".to_string()];
         for s in &self.history.series {
             header.push(format!("{} [{}]", s.name, self.unit.label()));
@@ -2114,11 +2608,15 @@ impl ThermoApp {
                     for s in &self.history.series {
                         row.push(s.values.get(i).map(|v| st.num(self.unit.from_c(*v), 2)).unwrap_or_default());
                     }
-                    l.row(&row, &st);
+                    if let Err(e) = l.row(&row, &st) {
+                        return self.alert(format!("Export abgebrochen: {e}"));
+                    }
                 }
                 let n = l.rows;
-                l.finish();
-                self.log(format!("Verlauf exportiert ({n} Zeilen): {}", path.display()));
+                match l.finish() {
+                    Ok(()) => self.log(format!("Verlauf exportiert ({n} Zeilen): {}", path.display())),
+                    Err(e) => self.alert(format!("Export unvollständig: {e}")),
+                }
             }
             Err(e) => self.log(format!("Export fehlgeschlagen: {e}")),
         }
@@ -2150,14 +2648,14 @@ impl ThermoApp {
                 _ => names[sel].clone(),
             };
             egui::ComboBox::from_id_salt("source")
-                .width(220.0)
+                .width(196.0)
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (i, n) in names.iter().enumerate() {
                         ui.selectable_value(&mut self.selected_src, i, n);
                     }
                 });
-            let connected = !matches!(self.source, Source::None);
+            let connected = !matches!(self.source, Source::None) || self.outage.is_some();
             if ui.button(if connected { "⏏ Trennen" } else { "🔌 Verbinden" }).clicked() {
                 if connected {
                     self.stop_source();
@@ -2436,7 +2934,7 @@ impl ThermoApp {
                 let hit_id = hit(&self.tools, p0);
                 let creating = self.mode == ToolMode::Line || (self.mode == ToolMode::Area && self.area_kind != AreaKind::Poly);
                 if creating {
-                    if self.tools.len() < 16 {
+                    if self.tools.len() < MAX_TOOLS {
                         let shape = match (self.mode, self.area_kind) {
                             (ToolMode::Area, AreaKind::Circle) => Shape::Circle { cx: ip.0, cy: ip.1, r: 0.0 },
                             (ToolMode::Area, _) => Shape::Area { x0: ip.0, y0: ip.1, x1: ip.0, y1: ip.1 },
@@ -2522,7 +3020,7 @@ impl ThermoApp {
                     let near_last = self.poly_draft.last().map(|l| to_screen(l.0, l.1).distance(p) < 3.0).unwrap_or(false);
                     if near_first && self.poly_draft.len() >= 3 {
                         finish_poly = true;
-                    } else if !near_last && self.tools.len() < 16 {
+                    } else if !near_last && self.tools.len() < MAX_TOOLS {
                         self.poly_draft.push(ip);
                         if self.poly_draft.len() >= MAX_POLY {
                             finish_poly = true;
@@ -2544,7 +3042,7 @@ impl ThermoApp {
             if let Some(p) = resp.interact_pointer_pos() {
                 let h = hit(&self.tools, p);
                 if self.mode == ToolMode::Spot && h.is_none() {
-                    if self.tools.len() < 16 {
+                    if self.tools.len() < MAX_TOOLS {
                         let ip = clampf(to_img(p));
                         let id = self.add_tool(Shape::Spot { x: ip.0.round(), y: ip.1.round() });
                         self.selected_tool = Some(id);
@@ -3110,6 +3608,13 @@ impl ThermoApp {
                 }
             }
         });
+        if let Some(free) = self.disk_free {
+            // about 98 KB per picture at 25 pictures per second
+            let hours = free as f64 / (2.46e6 * 3600.0);
+            let col = if free < DISK_WARN { REC } else { MUTED };
+            let t = format!("Frei: {} – reicht für etwa {} Stunden Rohdaten", fmt_bytes(free), fmt_num(hours as f32, if hours < 10.0 { 1 } else { 0 }));
+            ui.label(RichText::new(t).small().color(col));
+        }
         ui.checkbox(&mut self.csv_german, "CSV für deutsches Excel (; und Komma)");
 
         section(ui, "🏷 Beschriftung (Foto, Intervall, Video)");
@@ -3251,6 +3756,27 @@ impl ThermoApp {
             self.toggle_logger();
         }
         ui.label(RichText::new("Schreibt Max, Min, Mittel, Bildmitte und alle Messwerkzeuge mit Uhrzeit in eine CSV-Datei.").small().color(MUTED));
+
+        section(ui, "⚙ Einstellungen");
+        ui.label(
+            RichText::new("Darstellung, Emissionswerte, Messwerkzeuge mit Alarmgrenzen und Aufnahme-Optionen gelten beim nächsten Start wieder. Sie stehen nur auf diesem PC; das Passwort der Fernsteuerung wird nicht gespeichert.")
+                .small()
+                .color(MUTED),
+        );
+        if !self.reset_ask {
+            self.reset_ask = ui.add_enabled(!self.is_recording(), egui::Button::new("Alles zurücksetzen …")).clicked();
+        } else {
+            ui.label("Alle Einstellungen und Messwerkzeuge auf den Stand des ersten Starts setzen?");
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.is_recording(), egui::Button::new("Ja, zurücksetzen")).clicked() {
+                    self.reset_settings();
+                    self.reset_ask = false;
+                }
+                if ui.button("Abbrechen").clicked() {
+                    self.reset_ask = false;
+                }
+            });
+        }
     }
 
     // ------------------------------------------------------------ UI: chart
@@ -3339,6 +3865,38 @@ impl ThermoApp {
         }
     }
 
+    /// Strip below the top bar: a lost camera, or a problem that has to be noticed.
+    fn notice_strip(&mut self, ui: &mut egui::Ui) {
+        if self.outage.is_none() && self.notice.is_none() {
+            return;
+        }
+        egui::Panel::top("notice")
+            .frame(egui::Frame::new().fill(Color32::from_rgb(110, 34, 30)).inner_margin(egui::Margin::symmetric(12, 6)))
+            .show(ui, |ui| {
+                if let Some(o) = &self.outage {
+                    let mut stop = false;
+                    ui.horizontal(|ui| {
+                        stop = ui.button("Nicht weiter suchen").clicked();
+                        let rec = if self.is_recording() { " Laufende Aufnahmen bleiben offen." } else { "" };
+                        let t = format!("⚠ Kamera getrennt seit {} s – sie wird gesucht und wieder verbunden.{rec}", o.since.elapsed().as_secs());
+                        ui.label(RichText::new(t).color(Color32::WHITE).strong());
+                    });
+                    if stop {
+                        self.stop_source();
+                        self.status = "Kamera getrennt".into();
+                    }
+                }
+                if let Some(n) = self.notice.clone() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("OK").clicked() {
+                            self.notice = None;
+                        }
+                        ui.label(RichText::new(format!("⚠ {n}")).color(Color32::WHITE).strong());
+                    });
+                }
+            });
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let (col, txt) = match &self.source {
@@ -3347,6 +3905,10 @@ impl ThermoApp {
                 Source::Playback(_) => (COLD, "WIEDERGABE"),
                 Source::None => (MUTED, "AUS"),
             };
+            let silent = self.last_cam_frame.elapsed().as_secs();
+            if matches!(self.source, Source::Camera(_)) && silent >= 5 {
+                ui.label(RichText::new(format!("⚠ seit {silent} s kein Bild von der Kamera")).color(REC).strong());
+            }
             ui.label(RichText::new(format!("● {txt}")).color(col).strong());
             ui.label(RichText::new(&self.status).color(Color32::from_gray(200)));
             ui.separator();
@@ -3470,20 +4032,7 @@ impl ThermoApp {
             }
         });
         let shape = self.analysis_region.and_then(|id| self.tools.iter().find(|t| t.id == id)).map(|t| t.shape);
-        let raw_vals: Vec<f32> = match shape {
-            Some(Shape::Area { x0, y0, x1, y1 }) => {
-                let (a, b, c, d) = (x0.min(x1) as usize, y0.min(y1) as usize, x0.max(x1) as usize, y0.max(y1) as usize);
-                let mut v = Vec::new();
-                for y in b..=d.min(h - 1) {
-                    for x in a..=c.min(w - 1) {
-                        v.push(self.temps[y * w + x]);
-                    }
-                }
-                v
-            }
-            Some(Shape::Line { x0, y0, x1, y1 }) => line_pixels(x0, y0, x1, y1, w, h).iter().map(|(x, y)| self.temps[y * w + x]).collect(),
-            _ => self.temps.clone(),
-        };
+        let raw_vals = shape.map(|s| region_values(&s, &self.temps, w, h)).unwrap_or_else(|| self.temps.clone());
         let is_line = matches!(shape, Some(Shape::Line { .. }));
         let mut sorted = raw_vals.clone();
         let Some(st) = region_stats(&mut sorted) else { return };
@@ -3591,7 +4140,7 @@ impl ThermoApp {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Temperatur-Tabelle (CSV)").on_hover_text("Jedes Pixel des aktuellen Bildes in °C").clicked() {
                 if let Ok(dir) = self.ensure_out_dir() {
-                    let p = dir.join(format!("{}.csv", timestamp_name("temperaturen")));
+                    let p = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("temperaturen"), &[".csv"])));
                     let r = save_matrix_csv(&self.temps, w, h, &self.csv_style(), &p);
                     self.log(match r {
                         Ok(()) => format!("Temperatur-Tabelle gespeichert: {}", p.display()),
@@ -3601,7 +4150,7 @@ impl ThermoApp {
             }
             if ui.button("Rohbild speichern (.tcraw)").clicked() {
                 if let (Ok(dir), Some(f)) = (self.ensure_out_dir(), self.frame.clone()) {
-                    let p = dir.join(format!("{}.tcraw", timestamp_name("rohbild")));
+                    let p = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohbild"), &[".tcraw"])));
                     let r = save_raw_single(&f, p.clone());
                     self.log(match r {
                         Ok(()) => format!("Rohbild gespeichert: {}", p.display()),
@@ -3617,6 +4166,99 @@ impl ThermoApp {
 }
 
 // ---------------------------------------------------------------- free helpers
+
+/// Temperatures of all pixels that `measure` looks at for a line or an area.
+fn region_values(shape: &Shape, temps: &[f32], w: usize, h: usize) -> Vec<f32> {
+    if let Shape::Line { x0, y0, x1, y1 } = *shape {
+        return line_pixels(x0, y0, x1, y1, w, h).iter().map(|(x, y)| temps[y * w + x]).collect();
+    }
+    let (x0, y0, x1, y1) = shape.bbox();
+    let round = matches!(shape, Shape::Area { .. });
+    let cl = |v: f32, m: usize| (if round { v.round() } else { v }).clamp(0.0, (m - 1) as f32);
+    let (a, b, c, d) = (cl(x0, w).floor() as usize, cl(y0, h).floor() as usize, cl(x1, w).ceil() as usize, cl(y1, h).ceil() as usize);
+    let mut v = Vec::new();
+    for y in b..=d {
+        for x in a..=c {
+            if round || shape.contains(x as f32, y as f32) {
+                v.push(temps[y * w + x]);
+            }
+        }
+    }
+    if v.is_empty() {
+        v.push(measure(shape, temps, w, h).value); // tiny outline
+    }
+    v
+}
+
+fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+fn from_hex(t: &str) -> Option<Color32> {
+    let v = t.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let v = u32::from_str_radix(v, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// One line of the settings file: kind, coordinates, colour, shown values, chart, limits, name.
+fn tool_to_text(t: &Tool) -> String {
+    let (kind, xy) = match t.shape {
+        Shape::Spot { x, y } => ("punkt", vec![x, y]),
+        Shape::Area { x0, y0, x1, y1 } => ("bereich", vec![x0, y0, x1, y1]),
+        Shape::Line { x0, y0, x1, y1 } => ("linie", vec![x0, y0, x1, y1]),
+        Shape::Circle { cx, cy, r } => ("kreis", vec![cx, cy, r]),
+        Shape::Poly { .. } => ("polygon", t.shape.corners().iter().flat_map(|p| [p.0, p.1]).collect()),
+    };
+    let xy: Vec<String> = xy.iter().map(|v| v.to_string()).collect();
+    let m: String = t.metrics.iter().map(|m| if *m { '1' } else { '0' }).collect();
+    format!(
+        "{kind} {} {} {m} {} {} {} {} {} {}",
+        xy.join(","),
+        hex(t.color),
+        yes_no(t.in_chart),
+        yes_no(t.hi_on),
+        t.hi,
+        yes_no(t.lo_on),
+        t.lo,
+        t.name
+    )
+}
+
+/// Reads a line of `tool_to_text` (the id is given later).
+fn tool_from_text(line: &str) -> Option<Tool> {
+    let p: Vec<&str> = line.splitn(10, ' ').collect();
+    let [kind, xy, color, m, chart, hi_on, hi, lo_on, lo, name] = p[..] else { return None };
+    let num = |t: &str, lim: f32| t.parse::<f32>().ok().filter(|v| v.abs() <= lim);
+    let xy: Vec<f32> = xy.split(',').map(|t| num(t, 10_000.0)).collect::<Option<_>>()?;
+    let shape = match (kind, &xy[..]) {
+        ("punkt", &[x, y]) => Shape::Spot { x, y },
+        ("bereich", &[x0, y0, x1, y1]) => Shape::Area { x0, y0, x1, y1 },
+        ("linie", &[x0, y0, x1, y1]) => Shape::Line { x0, y0, x1, y1 },
+        ("kreis", &[cx, cy, r]) if r > 0.0 => Shape::Circle { cx, cy, r },
+        ("polygon", c) if c.len() % 2 == 0 && (3..=MAX_POLY).contains(&(c.len() / 2)) => {
+            Shape::poly(&c.chunks(2).map(|p| (p[0], p[1])).collect::<Vec<_>>())
+        }
+        _ => return None,
+    };
+    let m = m.as_bytes();
+    if m.len() != 3 {
+        return None;
+    }
+    Some(Tool {
+        id: 0,
+        name: name.chars().take(40).collect(),
+        shape,
+        color: from_hex(color)?,
+        metrics: [m[0] == b'1', m[1] == b'1', m[2] == b'1'],
+        in_chart: settings::flag(chart)?,
+        hi_on: settings::flag(hi_on)?,
+        hi: num(hi, 5000.0)?,
+        lo_on: settings::flag(lo_on)?,
+        lo: num(lo, 5000.0)?,
+        in_alarm: false,
+        reading: Reading::default(),
+    })
+}
 
 fn measure(shape: &Shape, temps: &[f32], w: usize, h: usize) -> Reading {
     if temps.len() != w * h || w == 0 || h == 0 {
@@ -3929,10 +4571,13 @@ impl eframe::App for ThermoApp {
         let ctx = ui.ctx().clone();
         self.poll_sources(&ctx);
         self.process(&ctx);
+        self.disk_tick();
+        self.data_tick();
 
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.top_bar(ui));
+        self.notice_strip(ui);
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui));
@@ -4008,6 +4653,15 @@ impl eframe::App for ThermoApp {
                     }
                 }
             }
+            // WBS_RECORD=<folder> together with --screenshot: record video, raw data and log there.
+            if self.frames_drawn == 10 {
+                if let Some(dir) = std::env::var_os("WBS_RECORD").map(PathBuf::from) {
+                    self.out_dir = dir;
+                    self.toggle_video();
+                    self.toggle_raw();
+                    self.toggle_logger();
+                }
+            }
             // WBS_PHOTO=<folder> together with --screenshot: also save test photos (sizes 1×, 2×, 4×).
             if self.frames_drawn == 100 {
                 if let Some(dir) = std::env::var_os("WBS_PHOTO").map(PathBuf::from) {
@@ -4069,9 +4723,9 @@ impl eframe::App for ThermoApp {
         self.stream = None;
         self.stop_video();
         self.stop_raw_recording("beendet");
-        if let Some((l, _)) = self.logger.take() {
-            l.finish();
-        }
+        self.stop_logger();
+        self.data_tick(); // removes the note about running recordings
+        self.settings_tick(true);
     }
 }
 
@@ -4120,5 +4774,239 @@ mod tests {
         clamp_shape(&mut p, 10.0, 10.0);
         let (x0, y0, x1, y1) = p.bbox();
         assert_eq!((x0, y0, x1, y1), (5.0, 5.0, 9.0, 9.0));
+    }
+
+    #[test]
+    fn analysis_uses_the_same_pixels_as_the_tool() {
+        let t = ramp();
+        for s in [
+            Shape::Circle { cx: 5.0, cy: 5.0, r: 2.0 },
+            Shape::poly(&[(1.0, 1.0), (8.0, 4.5), (1.0, 8.0)]),
+            Shape::Area { x0: 1.6, y0: 2.0, x1: 4.4, y1: 6.0 },
+            Shape::Line { x0: 1.0, y0: 1.0, x1: 7.0, y1: 7.0 },
+            Shape::Circle { cx: 3.4, cy: 3.4, r: 0.1 },
+        ] {
+            let r = measure(&s, &t, 10, 10);
+            let v = region_values(&s, &t, 10, 10);
+            let st = region_stats(&mut v.clone()).unwrap();
+            assert!(v.len() < 100, "{s:?} must not cover the whole picture");
+            assert_eq!((st.min, st.max), (r.min, r.max), "{s:?}");
+            assert!((st.mean - r.avg).abs() < 1e-4, "{s:?}");
+        }
+    }
+
+    /// Program without window and without camera thread; writes to an empty test folder.
+    fn test_app(name: &str) -> (ThermoApp, std::sync::mpsc::Receiver<CamCmd>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("wbs_test_app_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (app, cmds) = start_app(&dir);
+        (app, cmds, dir)
+    }
+
+    fn start_app(dir: &std::path::Path) -> (ThermoApp, std::sync::mpsc::Receiver<CamCmd>) {
+        let (worker, cmds) = CameraWorker::idle();
+        let mut app = ThermoApp::build(egui::Context::default(), Some(dir.join("x.png")), worker, Some(dir.join("daten")));
+        app.stop_source(); // no demo pictures in between
+        app.out_dir = dir.join("aufnahmen");
+        (app, cmds)
+    }
+
+    fn device() -> DeviceInfo {
+        DeviceInfo { index: 1, name: "Testkamera".into(), thermal: true, usb: None }
+    }
+
+    fn picture() -> ThermalFrame {
+        DemoScene::new().frame(1.0)
+    }
+
+    #[test]
+    fn recording_survives_a_lost_camera() {
+        let (mut app, cmds, dir) = test_app("ausfall");
+        let ctx = app.egui_ctx.clone();
+        app.connect_device(device());
+        assert!(matches!(cmds.try_recv(), Ok(CamCmd::Open(_))));
+        app.camera_msg(CamMsg::Opened("Testkamera".into()));
+        app.toggle_raw();
+        for _ in 0..3 {
+            app.camera_msg(CamMsg::Frame(picture()));
+            app.process(&ctx);
+        }
+        let samples = app.history.times.len();
+        assert!(samples > 0);
+
+        app.camera_msg(CamMsg::Closed);
+        assert!(app.outage.is_some() && app.raw_rec.is_some());
+        app.outage_tick(&ctx);
+        assert!(cmds.try_recv().is_err(), "erst nach einer Pause suchen");
+        app.outage.as_mut().unwrap().next_try = Instant::now();
+        app.outage_tick(&ctx);
+        app.outage_tick(&ctx);
+        assert!(matches!(cmds.try_recv(), Ok(CamCmd::Reopen(_))));
+        assert!(cmds.try_recv().is_err(), "nur ein Versuch zugleich");
+        app.camera_msg(CamMsg::StillMissing);
+        assert!(app.outage.is_some());
+
+        app.camera_msg(CamMsg::Opened("Testkamera".into()));
+        assert!(app.outage.is_none());
+        assert!(app.history.times.len() > samples, "Verlauf bleibt, mit Lücke");
+        assert!(app.history.series[0].values.last().unwrap().is_nan());
+        app.camera_msg(CamMsg::Frame(picture()));
+        let path = app.raw_rec.as_ref().unwrap().path.clone();
+        app.toggle_raw();
+        assert_eq!(RawReader::open(&path).unwrap().frames, 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn disconnecting_on_purpose_does_not_reconnect() {
+        let (mut app, cmds, dir) = test_app("trennen");
+        app.connect_device(device());
+        app.camera_msg(CamMsg::Opened("Testkamera".into()));
+        app.stop_source();
+        app.camera_msg(CamMsg::Closed);
+        assert!(app.outage.is_none());
+        // cancelled while the camera thread was still opening it
+        app.connect_device(device());
+        app.stop_source();
+        app.camera_msg(CamMsg::Opened("Testkamera".into()));
+        assert!(matches!(app.source, Source::None));
+        assert!(matches!(cmds.try_iter().last(), Some(CamCmd::Close)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn full_disk_ends_recordings_cleanly() {
+        let (mut app, _cmds, dir) = test_app("voll");
+        let ctx = app.egui_ctx.clone();
+        app.source = Source::Camera("Testkamera".into());
+        app.incoming(picture());
+        app.process(&ctx);
+        app.toggle_raw();
+        app.toggle_logger();
+        app.toggle_video();
+        app.toggle_interval();
+        for _ in 0..3 {
+            app.incoming(picture());
+            app.process(&ctx);
+        }
+        app.check_disk(Some(DISK_WARN - 1));
+        assert!(app.is_recording() && app.notice.take().unwrap().contains("knapp"));
+        app.check_disk(Some(DISK_WARN - 1));
+        assert!(app.notice.is_none(), "nur einmal warnen");
+        let files = app.open_recordings();
+        assert_eq!(files.len(), 4);
+        app.check_disk(Some(DISK_STOP - 1));
+        assert!(!app.is_recording());
+        assert!(app.notice.unwrap().contains("fast voll"));
+        for f in files {
+            assert!(std::fs::metadata(&f).unwrap().len() > 100, "{}", f.display());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn photos_in_one_second_are_all_kept() {
+        let (mut app, _cmds, dir) = test_app("fotos");
+        app.incoming(picture());
+        app.process(&app.egui_ctx.clone());
+        let out = dir.join("fotos");
+        for _ in 0..3 {
+            app.save_photo_to(&out, "foto").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 6); // three pictures, three raw files
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn raw_recording_goes_on_behind_a_still_picture() {
+        let (mut app, _cmds, dir) = test_app("standbild");
+        app.incoming(picture());
+        app.toggle_raw();
+        app.frozen = true;
+        app.new_frame = false;
+        app.incoming(picture());
+        assert_eq!(app.raw_rec.as_ref().unwrap().frames, 1);
+        assert!(!app.new_frame, "das Standbild bleibt stehen");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settings_come_back_after_a_restart() {
+        let (mut app, _cmds, dir) = test_app("einstellungen");
+        app.palette = Palette::Arctic;
+        app.unit = TempUnit::Kelvin;
+        app.emission.emissivity = 0.79;
+        app.material = Some("Stahl, oxidiert");
+        app.rotation = 2;
+        app.can_base_id = 0x123;
+        app.remote_on = true;
+        app.remote_pw = "geheim99".into();
+        app.remove_tool(1);
+        let id = app.add_tool(Shape::poly(&[(10.0, 10.0), (30.5, 12.0), (20.0, 40.0)]));
+        let t = app.tools.iter_mut().find(|t| t.id == id).unwrap();
+        t.name = "Lager = links ä".into();
+        t.lo_on = true;
+        t.lo = -3.5;
+        t.metrics = [false, true, true];
+        app.settings_tick(true);
+        let text = app.settings_text();
+        let file = dir.join("daten").join(SETTINGS_FILE);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("geheim99"));
+
+        let (b, _c) = start_app(&dir);
+        assert_eq!(b.saved_settings, text);
+        assert_eq!(b.tools.last().unwrap().name, "Lager = links ä");
+        assert_eq!(b.tools.last().unwrap().shape, app.tools.last().unwrap().shape);
+        assert_eq!((b.palette, b.unit, b.can_id_text.as_str()), (Palette::Arctic, TempUnit::Kelvin, "123"));
+        assert!(!b.remote_on);
+
+        // damaged lines: the rest still counts
+        let broken = text.replace("emissionsgrad = 0.79", "emissionsgrad = 7").replace("polygon 10,10", "polygon 10,x");
+        std::fs::write(&file, broken).unwrap();
+        let (mut c, _c) = start_app(&dir);
+        assert_eq!((c.emission.emissivity, c.palette), (0.95, Palette::Arctic));
+        assert_eq!(c.tools.len(), b.tools.len() - 1);
+        assert!(c.events.iter().any(|e| e.contains("emissionsgrad")));
+        c.reset_settings();
+        assert_eq!(c.settings_text(), c.default_settings);
+        assert_eq!(c.tools.len(), 4);
+
+        std::fs::write(&file, [0u8; 50]).unwrap();
+        let (d, _c) = start_app(&dir);
+        assert!(d.notice.unwrap().contains("beschädigt"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_files_do_not_disturb_the_program() {
+        let (mut app, _cmds, dir) = test_app("oeffnen");
+        let ctx = app.egui_ctx.clone();
+        let p = dir.join("a.tcraw");
+        let mut w = RawWriter::create(p.clone(), 64, 48).unwrap();
+        for i in 0..4 {
+            w.push(&ThermalFrame { w: 64, h: 48, raw: vec![19000 + i; 64 * 48] }).unwrap();
+        }
+        w.finish().unwrap();
+        let mut b = std::fs::read(&p).unwrap();
+        let size = 8 + 64 * 48 * 2;
+        b[24 + size..24 + size + 8].copy_from_slice(&f64::NAN.to_le_bytes());
+        b[24 + 2 * size..24 + 2 * size + 8].copy_from_slice(&1e300f64.to_le_bytes());
+        b.truncate(b.len() - 10);
+        std::fs::write(&p, &b).unwrap();
+        app.open_paths(vec![p.clone()]);
+        app.process(&ctx);
+        assert!(matches!(&app.source, Source::Playback(pb) if pb.store.frames() == 3));
+        assert!(app.events.iter().any(|e| e.contains("unterbrochen")));
+        app.export_history();
+        assert!(app.events.iter().any(|e| e.contains("Verlauf exportiert (3 Zeilen)")));
+        // the file is replaced by nonsense: message, program and picture stay
+        std::fs::write(&p, b"kaputt").unwrap();
+        app.open_paths(vec![p]);
+        assert!(app.notice.as_ref().unwrap().contains("Öffnen fehlgeschlagen"));
+        assert!(matches!(app.source, Source::Playback(_)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

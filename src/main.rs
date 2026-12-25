@@ -6,6 +6,8 @@ mod camera;
 mod chart;
 mod overlay;
 mod record;
+mod recovery;
+mod settings;
 mod sim;
 mod stream;
 mod thermal;

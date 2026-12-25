@@ -167,7 +167,7 @@ pub fn draw_chart(
     let xs = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0]
         .into_iter()
         .find(|s| span / s <= (plot.width() / 90.0) as f64)
-        .unwrap_or(14400.0);
+        .unwrap_or_else(|| (span / 8.0 / 14400.0).ceil().max(1.0) * 14400.0); // days or years: still few lines
     let mut tx = (t_min / xs).ceil() * xs;
     while tx <= t_max {
         let p = to_screen(tx, y0);

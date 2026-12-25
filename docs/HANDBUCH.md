@@ -19,6 +19,22 @@ ausprobiert werden können.
   gefunden. Geeignet sind Kameras, die ein Bild aus Wärmebild- und Temperaturhälfte liefern
   (256 × 384).
 - Ist mehr als eine Kamera angeschlossen, wird sie in der Geräteauswahl gewählt.
+- **Kamera abgezogen?** Oben erscheint ein roter Streifen, und das Programm sucht dieselbe Kamera
+  alle paar Sekunden, bis sie wieder da ist. Laufende Aufnahmen bleiben offen und gehen danach
+  weiter, der Temperaturverlauf zeigt eine Lücke. **Nicht weiter suchen** oder **Trennen** beendet
+  die Suche. Kommt 5 Sekunden lang kein Bild, steht das in der Statuszeile.
+
+### Einstellungen
+
+Darstellung, Emissionswerte, Messwerkzeuge mit Alarmgrenzen, Speicherort und die Optionen für
+Aufnahme, Stream und CAN gelten beim nächsten Start wieder. Sie stehen in
+`%APPDATA%\Waermebild-Studio\einstellungen.txt` auf diesem PC. Nicht gespeichert werden das
+Passwort der Fernsteuerung und ob Stream, Fernsteuerung oder CAN-Ausgabe eingeschaltet waren; sie
+sind nach jedem Start aus. Unbrauchbare Zeilen werden übergangen; eine ganz unlesbare Datei wird
+als `einstellungen_defekt.txt` beiseitegelegt.
+
+**Aufnahme → Einstellungen → Alles zurücksetzen …** stellt den Stand des ersten Starts wieder her,
+auch die Messwerkzeuge.
 
 ## 3. Live-Bild
 
@@ -29,7 +45,7 @@ ausprobiert werden können.
 | Isotherme | Temperaturbereich farbig hervorheben |
 | Markierungen | heißester Punkt, kältester Punkt und Bildmitte automatisch |
 | Darstellung | Drehung, Spiegeln, Rauschfilter, Einheit (°C/°F/K) |
-| Standbild | ⏸ hält das Bild an, um in Ruhe zu messen |
+| Standbild | ⏸ hält das Bild an, um in Ruhe zu messen; Alarme, Verlauf, Protokoll, Video und Intervall-Fotos pausieren, die Rohdaten-Aufzeichnung läuft weiter |
 
 ## 4. Emissions- und Umgebungswerte
 
@@ -51,12 +67,13 @@ gespeicherten Rohdaten nachträglich ändern.
 | Messlinie | Max, Mittel, Min entlang der Linie |
 | Messbereich | Rechteck, Kreis oder Polygon; Max, Mittel, Min |
 
-- Beliebig viele Werkzeuge; setzen per Klick bzw. Ziehen ins Bild, verschieben, löschen.
+- Bis zu 16 Werkzeuge; setzen per Klick bzw. Ziehen ins Bild, verschieben, löschen.
 - Bereichsform wählen: langer Klick oder Rechtsklick auf das Bereichs-Symbol.
 - Bei Linien und Bereichen Max, Mittel und Min einzeln oder gemeinsam anzeigen.
 - **Alarmgrenzen** je Werkzeug (oberer und unterer Grenzwert).
 - **Bereichsanalyse**: Maximum, Minimum, Mittelwert, Median, Streuung (σ), Spannweite, Pixelzahl,
-  Anteil über einer Schwelle; dazu ein **Histogramm**.
+  Anteil über einer Schwelle; dazu ein **Histogramm**. Bei Kreis und Polygon zählen genau die Pixel
+  innerhalb der Form.
 
 ## 6. Temperaturverlauf
 
@@ -76,7 +93,21 @@ fortlaufende **Temperatur-Protokoll** schreibt in einstellbarem Abstand in eine 
 
 Die Beschriftung (Messwerte an den Werkzeugen, Farbskala mit Temperaturen, Datum/Uhrzeit,
 Max/Min/Mitte) ist einzeln abschaltbar. Der Zielordner wird unter **Ändern …** gewählt und lässt
-sich im Explorer öffnen.
+sich im Explorer öffnen. Darunter steht, wie viel Platz noch frei ist und wie lange er für Rohdaten
+reicht.
+
+### Damit nichts verloren geht
+
+- **Laufend gesichert:** Rohdaten und CSV-Dateien erreichen etwa jede Sekunde den Datenträger, Videos
+  etwa alle zwei Sekunden. Nach einem Absturz fehlt höchstens der letzte Moment.
+- **Nach einem Absturz:** Der nächste Start ergänzt unterbrochene Videos, damit sie abspielbar sind,
+  und nennt die geretteten Dateien.
+- **Wenig Platz:** Unter 2 GB warnt das Programm. Unter 200 MB schließt es alle Aufnahmen ab und
+  startet keine neuen; einzelne Fotos bleiben möglich.
+- **Schreibfehler** (Datenträger voll oder entfernt) beenden die betroffene Aufnahme mit einer Meldung
+  im roten Streifen. Eine Intervall-Serie endet erst, wenn drei Fotos hintereinander scheitern.
+- **Lange Videos** gehen vor 2 GB in `…_teil2.avi`, `…_teil3.avi` weiter.
+- **Nichts wird überschrieben:** Gibt es den Namen schon, folgt `_2`, `_3` …
 
 ## 8. Auswerten
 
@@ -86,6 +117,9 @@ sich im Explorer öffnen.
   berechnet.
 - Verlauf über die ganze Serie oder Aufnahme; ein Klick in die Kurve springt zum Bild.
   Mit ⏮ ⏭ von Bild zu Bild.
+- **Beschädigte Dateien:** Ein halbes letztes Bild wird weggelassen. In einer Serie werden unlesbare
+  Dateien übersprungen und unter „Ereignisse“ genannt.
+- Mehrere Dateien liegen gemeinsam im Arbeitsspeicher (bis 2 GB). Lange Aufnahmen einzeln öffnen.
 
 ## 9. Netzwerk-Stream
 

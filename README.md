@@ -2,7 +2,7 @@
 
 **Messen, aufzeichnen und auswerten mit einer USB-Wärmebildkamera.**
 Wärmebild-Studio ist ein Desktop-Programm für Windows, das kleine USB-Wärmebildkameras
-(256 × 192 Pixel) in ein vollwertiges Messwerkzeug verwandelt: Live-Bild mit beliebig vielen
+(256 × 192 Pixel) in ein vollwertiges Messwerkzeug verwandelt: Live-Bild mit bis zu 16
 Messpunkten, -linien und -bereichen, Alarmgrenzen, Temperaturverlauf, Foto-, Intervall- und
 Videoaufnahme, Rohdaten für die spätere Neuberechnung, Netzwerk-Stream mit Fernsteuerung und
 Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
@@ -60,7 +60,7 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
   Luftfeuchte und Offset
 
 **Messen**
-- beliebig viele Messpunkte, Messbereiche und Messlinien, jeweils mit Alarmgrenzen
+- bis zu 16 Messpunkte, Messbereiche und Messlinien, jeweils mit Alarmgrenzen
 - Messbereiche als Rechteck, Kreis oder Polygon (Auswahl per langem Klick oder Rechtsklick
   auf das Bereichs-Symbol)
 - bei Bereichen und Linien Max, Mittel und Min einzeln oder gleichzeitig anzeigen
@@ -73,6 +73,19 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
   Datum/Uhrzeit und Max/Min/Mitte (einzeln abschaltbar)
 - Rohdaten-Aufzeichnung (`.tcraw`) und Temperatur-Tabelle pro Bild (`.csv`)
 - fortlaufendes Temperatur-Protokoll als CSV
+- lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
+
+**Sicher aufzeichnen**
+- Aufnahmen werden laufend auf den Datenträger geschrieben; nach einem Absturz ergänzt der
+  nächste Start unterbrochene Videos, sodass sie abspielbar sind
+- wird der Speicherplatz knapp, warnt das Programm und schließt die Aufnahmen rechtzeitig ab
+- eine abgezogene Kamera wird gesucht und wieder verbunden, laufende Aufnahmen gehen weiter
+- vorhandene Aufnahmen werden nie überschrieben; beschädigte Dateien werden so weit wie
+  möglich gelesen
+
+**Einstellungen**
+- Darstellung, Emissionswerte, Messwerkzeuge mit Alarmgrenzen und Aufnahme-Optionen gelten
+  beim nächsten Start wieder (Textdatei auf dem eigenen PC, ohne das Passwort der Fernsteuerung)
 
 **Netzwerk-Stream**
 - eingebauter Webserver: Live-Bild mit Beschriftung und aktuelle Messwerte im Browser,
@@ -119,6 +132,8 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 | Dokument | Inhalt |
 |---|---|
 | [docs/HANDBUCH.md](docs/HANDBUCH.md) | Bedienungsanleitung mit allen Funktionen |
+| [FUNKTIONSUMFANG.md](FUNKTIONSUMFANG.md) | Alle Funktionen mit Stand |
+| [ABLAUFPLAN.md](ABLAUFPLAN.md) | Was als Nächstes geplant ist |
 | [docs/SBOM.md](docs/SBOM.md) | Software-Stückliste (Bibliotheken und Lizenzen) |
 | [sbom.cdx.json](sbom.cdx.json) | SBOM maschinenlesbar (CycloneDX 1.5) |
 
@@ -127,6 +142,10 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne Installation:
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
+
+> Der Quellcode hier ist neuer als Version 0.5.0. Gemerkte Einstellungen, das Wiederverbinden der Kamera und
+> der Schutz laufender Aufnahmen sind dort noch nicht enthalten. In 0.5.0 wertet die Bereichsanalyse (Kennzahlen
+> und Histogramm) bei Kreis und Polygon das ganze Bild aus; im Quellcode ist das behoben.
 
 ## Kamera
 
@@ -171,6 +190,8 @@ src/
 ├── overlay.rs    Beschriftung der Bilder (Messwerte, Farbskala, Zeit)
 ├── chart.rs      Temperaturverlauf
 ├── record.rs     Foto, Video (AVI/MJPEG), Rohdaten, CSV, Protokoll
+├── recovery.rs   Aufnahmen nach einem Absturz vervollständigen
+├── settings.rs   Einstellungsdatei
 ├── stream.rs     Webserver: Live-Seite, MJPEG, JSON, Fernsteuerung
 ├── control.html  Fernsteuerungs-Seite
 ├── can.rs        CAN-Ausgabe über PCAN-Basic, DBC-Export
