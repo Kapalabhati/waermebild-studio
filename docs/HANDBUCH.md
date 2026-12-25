@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.6.0 · Stand Dezember 2026
+Version 0.7.0 · Stand Dezember 2026
 
 ## 1. Überblick
 
