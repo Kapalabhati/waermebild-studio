@@ -1,4 +1,4 @@
-# SBOM – Wärmebild-Studio 0.7.0
+# SBOM – Wärmebild-Studio 0.7.1
 
 Software-Stückliste (Software Bill of Materials) aller Rust-Bibliotheken, die in das Programm
 eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projektordner.

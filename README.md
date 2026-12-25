@@ -151,9 +151,10 @@ Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne 
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
 
-> **Bitte auf 0.7.0 aktualisieren:** In Version 0.6.0 konnten Spalten im CSV-Protokoll verrutschen, wenn während der
-> Aufzeichnung ein Messwerkzeug gelöscht wurde. Fotos aus geöffneten Aufnahmen trugen eine falsche Uhrzeit, und der
-> Temperaturverlauf ließ kurze Spitzen aus.
+> **Bitte auf 0.7.1 aktualisieren:** In Version 0.7.0 standen im CSV-Protokoll Werte in °F unter einer °C-Überschrift,
+> wenn die Einheit während der Aufzeichnung umgestellt wurde. Außerdem konnte das Programm beim Öffnen größerer Bilder
+> abstürzen. In Version 0.6.0 konnten zusätzlich Spalten verrutschen, wenn während der Aufzeichnung ein Messwerkzeug
+> gelöscht wurde. Solche Protokolle bitte prüfen.
 >
 > **Auswertungen aus 0.5.0 prüfen:** In Version 0.5.0 wertete die Bereichsanalyse (Kennzahlen und Histogramm) bei
 > Kreis und Polygon das ganze Bild aus. Dort abgelesene Werte waren falsch. Werkzeugliste und Temperaturverlauf
