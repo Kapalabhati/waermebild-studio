@@ -143,9 +143,9 @@ Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne 
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
 
-> Der Quellcode hier ist neuer als Version 0.5.0. Gemerkte Einstellungen, das Wiederverbinden der Kamera und
-> der Schutz laufender Aufnahmen sind dort noch nicht enthalten. In 0.5.0 wertet die Bereichsanalyse (Kennzahlen
-> und Histogramm) bei Kreis und Polygon das ganze Bild aus; im Quellcode ist das behoben.
+> **Bitte auf 0.6.0 aktualisieren:** In Version 0.5.0 wertete die Bereichsanalyse (Kennzahlen und Histogramm) bei
+> Kreis und Polygon das ganze Bild aus. Dort abgelesene Werte waren falsch. Werkzeugliste und Temperaturverlauf
+> waren nicht betroffen.
 
 ## Kamera
 
