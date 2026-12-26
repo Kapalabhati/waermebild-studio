@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.7.1 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.8.0 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
@@ -88,7 +88,7 @@ helles oder dunkles Design stehen im Reiter **Bild**, siehe [14.1](#141-sprache-
 
 ### 2.1 Kleine Fenster
 
-*Ab der Version nach 0.7.1 enthalten.* Das Fenster lässt sich bis auf 980 × 600 Punkte verkleinern und passt damit auf einen
+*Ab Version 0.8.0 enthalten.* Das Fenster lässt sich bis auf 980 × 600 Punkte verkleinern und passt damit auf einen
 Bildschirm mit 1024 × 768. Reicht der Platz nicht, ordnet sich die Oberfläche um:
 
 - Die Aufnahmeknöpfe von **Foto** bis **Auswertung** rutschen in eine zweite Zeile.
@@ -517,7 +517,7 @@ Reiter **Aufnahme → Netzwerk-Stream**, oder oben **Stream**.
 Palette, Temperaturbereich, Isotherme, Darstellung, Emissionswerte und Werkzeuge und startet Foto, Intervall, Video, Rohdaten
 und Protokoll. Alarmgrenzen nimmt die Steuerseite immer in °C an.
 
-**Sprache und Farben** beider Webseiten richten sich ab der Version nach 0.7.1 nach dem Browser des Betrachters, nicht nach dem
+**Sprache und Farben** beider Webseiten richten sich ab Version 0.8.0 nach dem Browser des Betrachters, nicht nach dem
 Programm: Deutsch bei deutschem Browser, sonst Englisch, dazu hell oder dunkel.
 
 > **Achtung:** Die Übertragung ist unverschlüsselt (HTTP), und zusehen kann jedes Gerät im selben Netz ohne Passwort. Nur in
@@ -598,7 +598,7 @@ beiseitegelegt.
 
 ### 14.1 Sprache und Design
 
-*Ab der Version nach 0.7.1 enthalten.* Reiter **Bild**, ganz unten im Abschnitt **Oberfläche**:
+*Ab Version 0.8.0 enthalten.* Reiter **Bild**, ganz unten im Abschnitt **Oberfläche**:
 
 | Einstellung | Auswahl | Vorgabe |
 |---|---|---|

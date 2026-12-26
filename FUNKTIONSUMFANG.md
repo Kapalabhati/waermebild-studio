@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Funktionsumfang
 
-Stand: Dezember 2026, Version 0.7.1. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
+Stand: Dezember 2026, Version 0.8.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
 **66 Funktionen: 63 vorhanden, 3 teilweise, 0 offen.**
 
@@ -113,9 +113,9 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Kurzhinweise an Schaltflächen und im Bild | Vorhanden | |
 | Tastenkürzel | Vorhanden | Übersicht mit F1 |
 | Hilfe im Programm | Vorhanden | F1 oder ❓ |
-| Sprache Deutsch oder Englisch | Vorhanden | ab der Version nach 0.7.1; Reiter „Bild“ → Oberfläche; `lang.rs` |
-| Design hell, dunkel oder wie das System | Vorhanden | ab der Version nach 0.7.1; Reiter „Bild“ → Oberfläche; `theme.rs` |
-| Anordnung für kleine Fenster | Vorhanden | ab der Version nach 0.7.1; bis 980 × 600 |
+| Sprache Deutsch oder Englisch | Vorhanden | ab Version 0.8.0; Reiter „Bild“ → Oberfläche; `lang.rs` |
+| Design hell, dunkel oder wie das System | Vorhanden | ab Version 0.8.0; Reiter „Bild“ → Oberfläche; `theme.rs` |
+| Anordnung für kleine Fenster | Vorhanden | ab Version 0.8.0; bis 980 × 600 |
 
 ## Ideen für später
 

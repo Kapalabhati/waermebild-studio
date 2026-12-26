@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.7.1 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.8.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and
@@ -9,7 +9,7 @@ re-analyzes saved recordings later. Measurements can be output over the network 
 Without a camera connected, the program starts with a **demo scene**. You can safely try out everything in this manual with it.
 
 The pictures in this manual show the German interface; the buttons are in the same places in English. The English interface is
-included in versions after 0.7.1.
+included from version 0.8.0 on.
 
 > **What has not been checked on a real device yet:** reconnecting an unplugged camera, the notice when images stop arriving,
 > the alarm sound on a loudspeaker, and the accuracy against a reference thermometer. These places are marked in the text. The
@@ -90,7 +90,7 @@ dark theme are in the **Image** tab, see [14.1](#141-language-and-theme).
 
 ### 2.1 Small windows
 
-*Included in versions after 0.7.1.* The window can be reduced to 980 × 600 points and therefore fits on a 1024 × 768 screen.
+*Included from version 0.8.0 on.* The window can be reduced to 980 × 600 points and therefore fits on a 1024 × 768 screen.
 If there is not enough room, the interface rearranges itself:
 
 - The recording buttons from **Photo** to **Analysis** move to a second row.
@@ -513,7 +513,7 @@ exported with the current colors, tools and emissivity values. The time in the i
 temperature range, isotherm, display, emissivity values and tools and starts photo, interval, video, raw data and log. The
 remote control page always takes alarm limits in °C.
 
-**Language and colors** of both web pages follow the viewer's browser in versions after 0.7.1, not the program: German if the
+**Language and colors** of both web pages follow the viewer's browser from version 0.8.0 on, not the program: German if the
 browser is set to German, otherwise English, and light or dark.
 
 > **Caution:** The transmission is not encrypted (HTTP), and any device on the same network can watch without a password. Use it
@@ -593,7 +593,7 @@ Unusable lines in the file are skipped. A completely unreadable file is set asid
 
 ### 14.1 Language and theme
 
-*Included in versions after 0.7.1.* **Image** tab, at the very bottom in the section **Interface**:
+*Included from version 0.8.0 on.* **Image** tab, at the very bottom in the section **Interface**:
 
 | Setting | Choices | Default |
 |---|---|---|

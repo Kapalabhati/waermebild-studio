@@ -5,8 +5,8 @@ Wärmebild-Studio ist ein Desktop-Programm für Windows, das kleine USB-Wärmebi
 (256 × 192 Pixel) in ein vollwertiges Messwerkzeug verwandelt: Live-Bild mit bis zu 16
 Messpunkten, -linien und -bereichen, Alarmgrenzen, Temperaturverlauf, Foto-, Intervall- und
 Videoaufnahme, Rohdaten für die spätere Neuberechnung, Netzwerk-Stream mit Fernsteuerung und
-Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch, ab der Version nach 0.7.1 auch auf Englisch
-und mit hellem Design.
+Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche gibt es auf Deutsch und Englisch,
+mit hellem und dunklem Design.
 
 📖 [Handbuch](docs/HANDBUCH.md) · [User manual in English](docs/MANUAL.md)
 
@@ -41,7 +41,7 @@ und mit hellem Design.
 | **Auswerten** | Aufnahmen und Serien öffnen, mit neuen Einstellungen neu berechnen, vergleichen, als Video oder Messbericht ausgeben |
 | **Schnittstellen** | Webserver mit MJPEG-Stream, JSON und Fernsteuerung · CAN-Bus (PEAK PCAN-USB) mit DBC-Export |
 | **Einheiten** | °C, °F, K |
-| **Oberfläche** | Deutsch oder Englisch, hell oder dunkel (Reiter „Bild“ → Oberfläche), auch für kleine Fenster ab 980 × 600; ab der Version nach 0.7.1 |
+| **Oberfläche** | Deutsch oder Englisch, hell oder dunkel (Reiter „Bild“ → Oberfläche), auch für kleine Fenster ab 980 × 600 |
 | **Plattform** | Windows 10/11, eine `.exe` ohne Installation |
 | **Technik** | Rust 2021, egui/eframe 0.37, nokhwa (Windows-Kamera), rusb/libusb (USB direkt) |
 
@@ -157,7 +157,8 @@ Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne 
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
 
-> **Bitte auf 0.7.1 aktualisieren:** In Version 0.7.0 standen im CSV-Protokoll Werte in °F unter einer °C-Überschrift,
+> **Bitte auf 0.8.0 aktualisieren:** Bis Version 0.7.1 konnten in kleinen Fenstern Knöpfe verdeckt sein.
+> In Version 0.7.0 standen im CSV-Protokoll Werte in °F unter einer °C-Überschrift,
 > wenn die Einheit während der Aufzeichnung umgestellt wurde. Außerdem konnte das Programm beim Öffnen größerer Bilder
 > abstürzen. In Version 0.6.0 konnten zusätzlich Spalten verrutschen, wenn während der Aufzeichnung ein Messwerkzeug
 > gelöscht wurde. Solche Protokolle bitte prüfen.

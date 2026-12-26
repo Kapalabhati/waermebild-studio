@@ -1,11 +1,11 @@
-# SBOM – Wärmebild-Studio 0.7.1
+# SBOM – Wärmebild-Studio 0.8.0
 
 Software-Stückliste (Software Bill of Materials) aller Rust-Bibliotheken, die in das Programm
 eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projektordner.
 
-- Stand: 2026-12-14 (aus `Cargo.lock`)
+- Stand: 2026-12-26 (aus `Cargo.lock`)
 - Programmiersprache: Rust (Edition 2021)
-- Bibliotheken gesamt: **444**, davon direkt eingebunden: **11**
+- Bibliotheken gesamt: **448**, davon direkt eingebunden: **12**
 - Plattformabhängige Bibliotheken (z. B. nur macOS oder Linux) sind mitgezählt, auch wenn sie
   in der Windows-Version nicht enthalten sind.
 
@@ -24,13 +24,14 @@ eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projekto
 | nokhwa | 0.10.11 | Apache-2.0 | A Simple-to-use, cross-platform Rust Webcam Capture Library |
 | rfd | 0.17.2 | MIT | Rusty File Dialog |
 | rusb | 0.9.4 | MIT | Rust library for accessing USB devices. |
+| winresource | 0.1.34 | MIT | Create and set windows icons and metadata for executables |
 
 ## Lizenzen im Überblick
 
 | Lizenz | Anzahl Bibliotheken |
 |---|---|
-| MIT OR Apache-2.0 | 203 |
-| MIT | 97 |
+| MIT OR Apache-2.0 | 206 |
+| MIT | 98 |
 | Apache-2.0 OR MIT | 50 |
 | Apache-2.0 | 18 |
 | Unicode-3.0 | 18 |
@@ -354,6 +355,7 @@ eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projekto
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |  |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |  |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 |  |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 |  |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |  |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |  |
 | simd-adler32 | 0.3.10 | MIT |  |
@@ -388,9 +390,11 @@ eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projekto
 | tiny-skia-path | 0.11.4 | BSD-3-Clause |  |
 | tinystr | 0.8.5 | Unicode-3.0 |  |
 | tokio | 1.54.1 | MIT |  |
+| toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 |  |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |  |
 | toml_edit | 0.25.19+spec-1.1.0 | MIT OR Apache-2.0 |  |
 | toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 |  |
+| toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |  |
 | tracing | 0.1.44 | MIT |  |
 | tracing-attributes | 0.1.31 | MIT |  |
 | tracing-core | 0.1.36 | MIT |  |
@@ -470,6 +474,7 @@ eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projekto
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |  |
 | winit | 0.30.13 | Apache-2.0 |  |
 | winnow | 1.0.5 | MIT |  |
+| winresource | 0.1.34 | MIT | ja |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |
 | wl-clipboard-rs | 0.9.5 | MIT OR Apache-2.0 |  |
 | writeable | 0.6.4 | Unicode-3.0 |  |
