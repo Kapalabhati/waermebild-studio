@@ -28,7 +28,12 @@ fn template_file(name: &str) -> Option<String> {
 }
 
 /// Reads a file written by `measurement_file`, without touching it.
-fn read_values(path: &std::path::Path) -> Option<Values> {
+/// When the recording began.
+pub fn began(v: &Values) -> Option<chrono::DateTime<chrono::Local>> {
+    v.text("beginn").and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Local))
+}
+
+pub fn read_values(path: &std::path::Path) -> Option<Values> {
     let len = std::fs::metadata(path).ok()?.len();
     if len > 1_000_000 {
         return None;
@@ -37,7 +42,7 @@ fn read_values(path: &std::path::Path) -> Option<Values> {
 }
 
 impl ThermoApp {
-    fn measurement_file(&self, began: Option<chrono::DateTime<chrono::Local>>) -> String {
+    pub(super) fn measurement_file(&self, began: Option<chrono::DateTime<chrono::Local>>) -> String {
         let mut l = Lines::new();
         if let Some(t) = began {
             l.put("beginn", t.to_rfc3339());
@@ -67,7 +72,7 @@ impl ThermoApp {
     /// Recordings without such a file work as before.
     pub(super) fn read_sidecar(&self, raw: &std::path::Path) -> (Option<chrono::DateTime<chrono::Local>>, Option<Offer>) {
         let Some(values) = read_values(&sidecar(raw)) else { return (None, None) };
-        let began = values.text("beginn").and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Local));
+        let began = began(&values);
         // the same file written now, line by line without the start time
         let mut old = Lines::new();
         for key in ["emissionsgrad", "material", "reflektiert", "luft", "entfernung", "feuchte", "offset", "werkzeuge"] {

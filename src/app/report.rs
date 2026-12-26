@@ -10,6 +10,37 @@ pub struct ReportForm {
     object: String,
     person: String,
     notes: String,
+    pages: Vec<Page>,
+    /// curve and alarms at the end of a report with several pictures
+    course: bool,
+    next: u32,
+}
+
+const MAX_PAGES: usize = 40;
+
+/// One collected picture: everything as it was when it was added.
+struct Page {
+    id: u32,
+    title: String,
+    notes: String,
+    /// picture, values, tools, settings
+    html: String,
+    /// row in the overview: time, maximum, minimum, result
+    cells: Vec<String>,
+    thumb: TextureHandle,
+}
+
+impl Page {
+    fn heading(&self, i: usize) -> String {
+        match self.title.trim() {
+            "" => trf!("Bild {n}", n = i + 1),
+            t => t.to_string(),
+        }
+    }
+}
+
+fn heading(o: &mut String, tag: &str, t: &str) {
+    let _ = writeln!(o, "<{tag}>{}</{tag}>", esc(t));
 }
 
 fn esc(t: &str) -> String {
@@ -34,6 +65,9 @@ table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:4p
 th{background:#f0f0f0}td.n{text-align:right;white-space:nowrap}img{max-width:100%;display:block;margin:10px 0}\
 .alarm{color:#b00000;font-weight:bold}.notes{white-space:pre-wrap}.small{color:#666;font-size:12px}\
 tr,img,svg{break-inside:avoid}h2{break-after:avoid}@page{margin:14mm}@media print{body{margin:0;padding:0;max-width:none}}";
+
+/// Only in reports with several pictures: each one begins a new sheet.
+const PAGES_STYLE: &str = "h3{font-size:14px;margin:14px 0 4px;break-after:avoid}section{break-before:page}section img{max-width:76%}";
 
 fn table(out: &mut String, head: &[&str], rows: &[Vec<String>]) {
     out.push_str("<table><tr>");
@@ -62,44 +96,33 @@ fn num(t: impl std::fmt::Display) -> String {
 }
 
 impl ThermoApp {
-    pub(super) fn report_html(&self) -> Result<String, String> {
-        if self.frame.is_none() || self.temps.is_empty() {
-            return Err(tr("noch kein Bild").into());
-        }
-        let (u, f) = (self.unit, &self.report);
-        let heading = |o: &mut String, t: &str| {
-            let _ = writeln!(o, "<h2>{}</h2>", esc(t));
-        };
-        let title = if f.title.trim().is_empty() { tr("Messbericht Wärmebild") } else { f.title.trim() };
-        let mut o = format!("<!DOCTYPE html>\n<html lang=\"{1}\"><head><meta charset=\"utf-8\"><title>{0}</title><style>{STYLE}</style></head><body>\n<h1>{0}</h1>\n", esc(title), tr("de|Sprachkürzel"));
-        let source = match &self.source {
+    fn source_text(&self) -> String {
+        match &self.source {
             Source::Camera(n) => lang::camera(n),
             Source::Demo(_) => tr("Demo (berechnetes Bild, keine Messung)").into(),
             Source::Playback(pb) if pb.store.frames() > 1 => trf!("{name} · Bild {n} von {total}", name = pb.name, n = pb.index + 1, total = pb.store.frames()),
             Source::Playback(pb) => pb.name.to_string(),
             Source::None => tr("Kamera getrennt – letztes Bild").into(),
-        };
-        let mut rows = vec![vec![tr("Aufgenommen").to_string(), date_time(self.picture_time())], vec![tr("Quelle").into(), source]];
-        for (n, v) in [(tr("Messobjekt / Ort"), &f.object), (tr("Bearbeitet von"), &f.person)] {
-            if !v.trim().is_empty() {
-                rows.push(vec![n.into(), v.trim().to_string()]);
-            }
         }
-        rows.push(vec![tr("Bericht erstellt").into(), trf!("{time} mit Wärmebild-Studio {version}", time = &date_time(chrono::Local::now())[..16], version = env!("CARGO_PKG_VERSION"))]);
-        table(&mut o, &[tr("Angabe"), tr("Inhalt")], &rows);
+    }
 
+    /// The picture on display with its values and the settings behind them.
+    fn picture_part(&self, o: &mut String, tag: &str) -> Result<(), String> {
+        let u = self.unit;
         let mut png = std::io::Cursor::new(Vec::new());
         self.render_capture(4, true).write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-        heading(&mut o, tr("Wärmebild"));
+        if tag == "h2" {
+            heading(o, tag, tr("Wärmebild"));
+        }
         let _ = writeln!(o, "<img alt=\"{}\" src=\"data:image/png;base64,{}\">", tr("Wärmebild"), base64(png.get_ref()));
         table(
-            &mut o,
+            o,
             &["", tr("Maximum"), tr("Minimum"), tr("Mittelwert"), tr("Bildmitte")],
             &[vec![tr("Ganzes Bild").into(), num(fmt_t(self.stats.max, u)), num(fmt_t(self.stats.min, u)), num(fmt_t(self.stats.mean, u)), num(fmt_t(self.stats.center, u))]],
         );
 
         if !self.tools.is_empty() {
-            heading(&mut o, tr("Messwerkzeuge"));
+            heading(o, tag, tr("Messwerkzeuge"));
             let rows: Vec<Vec<String>> = self
                 .tools
                 .iter()
@@ -124,8 +147,10 @@ impl ThermoApp {
                             *l = trf!("{limit} (Alarm nach {secs} s)", limit = l, secs = fmt_num(t.wait(over), 1));
                         }
                     }
+                    limits.extend([true, false].into_iter().filter(|up| t.rate.on(*up)).map(|up| trf!("Alarm, wenn: {what}", what = rate::rate_text(up, t.rate.most, u))));
                     let state = match alarm::violations(t) {
                         _ if limits.is_empty() => String::new(),
+                        [None, None] if t.fast.contains(&true) => format!("\u{2}{}", tr("zu schnelle Änderung")),
                         [Some(_), Some(_)] => format!("\u{2}{}", tr("über- und unterschritten")),
                         [Some(_), None] => format!("\u{2}{}", tr("überschritten")),
                         [None, Some(_)] => format!("\u{2}{}", tr("unterschritten")),
@@ -136,16 +161,16 @@ impl ThermoApp {
                     vec![t.name.clone(), kind, a, b, c, eps, limits.join(", "), state]
                 })
                 .collect();
-            table(&mut o, &[tr("Name"), tr("Art"), tr("Wert / Max"), tr("Mittel"), tr("Min"), "ε", tr("Grenze"), tr("Ergebnis")], &rows);
+            table(o, &[tr("Name"), tr("Art"), tr("Wert / Max"), tr("Mittel"), tr("Min"), "ε", tr("Grenze"), tr("Ergebnis")], &rows);
             let _ = writeln!(o, "<p class=\"small\">{}</p>", tr("Punkt: Mittel aus 3×3 Pixeln. Bei Bereichen und Linien steht vor der Grenze, welcher Wert mit ihr verglichen wird."));
         }
 
         let e = &self.emission;
-        heading(&mut o, tr("Einstellungen der Messung"));
+        heading(o, tag, tr("Einstellungen der Messung"));
         // only a material the user has chosen, not one that happens to fit
         let mat = self.current_material().filter(|m| Some(m) == self.material.as_ref());
         table(
-            &mut o,
+            o,
             &[tr("Emissionsgrad"), tr("Reflektierte Temperatur"), tr("Luft"), tr("Entfernung"), tr("Luftfeuchte"), tr("Korrektur")],
             &[vec![
                 format!("{}{}", fmt_num(e.emissivity, 2), mat.map(|m| format!(" ({})", lang::material(&m))).unwrap_or_default()),
@@ -156,11 +181,16 @@ impl ThermoApp {
                 num(fmt_diff(e.offset_c, u)),
             ]],
         );
+        Ok(())
+    }
 
+    /// Curve, marks and alarms.
+    fn course_part(&self, o: &mut String) {
+        let (u, tag) = (self.unit, "h2");
         if self.history.times.len() > 1 && self.history.series.iter().any(|s| s.shown()) {
             let (from, to) = self.chart_range();
             let from = from.max(self.history.times[0]).min(to - 0.5);
-            heading(&mut o, tr("Temperaturverlauf"));
+            heading(o, tag, tr("Temperaturverlauf"));
             o.push_str(&chart_svg(&self.history, from, to, u));
             let origin = self.history_origin();
             let marks: Vec<Vec<String>> = self
@@ -169,25 +199,151 @@ impl ThermoApp {
                 .map(|(t, text)| vec![date_time(origin + chrono::Duration::milliseconds((t * 1000.0).round() as i64)), crate::chart::fmt_time(t - self.history.times[0], to - from), text.clone()])
                 .collect();
             if !marks.is_empty() {
-                table(&mut o, &[tr("Uhrzeit"), tr("Zeit im Verlauf"), tr("Marke")], &marks);
+                table(o, &[tr("Uhrzeit"), tr("Zeit im Verlauf"), tr("Marke")], &marks);
             }
         }
 
         if !self.alarms.list.is_empty() && !matches!(self.source, Source::Playback(_)) {
             const MAX: usize = 100;
-            heading(&mut o, tr("Alarme"));
+            heading(o, tag, tr("Alarme"));
             let rows: Vec<Vec<String>> = self.alarms.list.iter().rev().take(MAX).map(|a| a.cells(u).to_vec()).collect();
-            table(&mut o, &[tr("Beginn"), tr("Dauer"), tr("Werkzeug"), tr("Grenze"), tr("Spitzenwert")], &rows);
+            table(o, &[tr("Beginn"), tr("Dauer"), tr("Werkzeug"), tr("Grenze"), tr("Spitzenwert")], &rows);
             if self.alarms.list.len() > MAX {
                 let _ = writeln!(o, "<p class=\"small\">{}</p>", trf!("Die neuesten {MAX} von {n} Alarmen.", MAX = MAX, n = self.alarms.list.len()));
             }
         }
-        if !f.notes.trim().is_empty() {
-            heading(&mut o, tr("Bemerkungen"));
-            let _ = writeln!(o, "<div class=\"notes\">{}</div>", esc(f.notes.trim()));
+    }
+
+    /// Beginning of the file up to the title.
+    fn report_head(&self, style: &str) -> String {
+        let f = &self.report;
+        let title = if f.title.trim().is_empty() { tr("Messbericht Wärmebild") } else { f.title.trim() };
+        format!("<!DOCTYPE html>\n<html lang=\"{1}\"><head><meta charset=\"utf-8\"><title>{0}</title><style>{style}</style></head><body>\n<h1>{0}</h1>\n", esc(title), tr("de|Sprachkürzel"))
+    }
+
+    /// Table with what the user wrote and the date of the report.
+    fn details(&self, o: &mut String, mut rows: Vec<Vec<String>>) {
+        let f = &self.report;
+        for (n, v) in [(tr("Messobjekt / Ort"), &f.object), (tr("Bearbeitet von"), &f.person)] {
+            if !v.trim().is_empty() {
+                rows.push(vec![n.into(), v.trim().to_string()]);
+            }
+        }
+        rows.push(vec![tr("Bericht erstellt").into(), trf!("{time} mit Wärmebild-Studio {version}", time = &date_time(chrono::Local::now())[..16], version = env!("CARGO_PKG_VERSION"))]);
+        table(o, &[tr("Angabe"), tr("Inhalt")], &rows);
+    }
+
+    fn report_end(&self, o: &mut String) {
+        let notes = self.report.notes.trim();
+        if !notes.is_empty() {
+            heading(o, "h2", tr("Bemerkungen"));
+            let _ = writeln!(o, "<div class=\"notes\">{}</div>", esc(notes));
         }
         o.push_str("</body></html>\n");
+    }
+
+    pub(super) fn report_html(&self) -> Result<String, String> {
+        if !self.report.pages.is_empty() {
+            return Ok(self.pages_html());
+        }
+        if self.frame.is_none() || self.temps.is_empty() {
+            return Err(tr("noch kein Bild").into());
+        }
+        let mut o = self.report_head(STYLE);
+        self.details(&mut o, vec![vec![tr("Aufgenommen").to_string(), date_time(self.picture_time())], vec![tr("Quelle").into(), self.source_text()]]);
+        self.picture_part(&mut o, "h2")?;
+        self.course_part(&mut o);
+        self.report_end(&mut o);
         Ok(o)
+    }
+
+    /// Report with the collected pictures.
+    fn pages_html(&self) -> String {
+        let f = &self.report;
+        let mut o = self.report_head(&format!("{STYLE}{PAGES_STYLE}"));
+        self.details(&mut o, vec![vec![tr("Anzahl der Bilder").to_string(), f.pages.len().to_string()]]);
+        heading(&mut o, "h2", tr("Übersicht"));
+        let rows: Vec<Vec<String>> = f.pages.iter().enumerate().map(|(i, p)| [vec![num(i + 1), p.heading(i)], p.cells.clone()].concat()).collect();
+        table(&mut o, &[tr("Nr."), tr("Bild|Bericht"), tr("Aufgenommen"), tr("Maximum"), tr("Minimum"), tr("Ergebnis")], &rows);
+        for (i, p) in f.pages.iter().enumerate() {
+            o.push_str("<section>\n");
+            heading(&mut o, "h2", &format!("{}. {}", i + 1, p.heading(i)));
+            if !p.notes.trim().is_empty() {
+                let _ = writeln!(o, "<div class=\"notes\">{}</div>", esc(p.notes.trim()));
+            }
+            o.push_str(&p.html);
+            o.push_str("</section>\n");
+        }
+        if f.course {
+            self.course_part(&mut o);
+        }
+        self.report_end(&mut o);
+        o
+    }
+
+    /// Keeps the picture on display, as it is now, for the report.
+    pub(super) fn add_page(&mut self) -> Result<(), String> {
+        if self.frame.is_none() || self.temps.is_empty() {
+            return Err(tr("noch kein Bild").into());
+        }
+        if self.report.pages.len() >= MAX_PAGES {
+            return Err(trf!("höchstens {MAX} Bilder in einem Bericht", MAX = MAX_PAGES));
+        }
+        let (u, time) = (self.unit, date_time(self.picture_time()));
+        let mut html = format!("<p class=\"small\">{} · {}</p>\n", esc(&time), esc(&self.source_text()));
+        self.picture_part(&mut html, "h3")?;
+        let watched = self.tools.iter().any(|t| t.hi_on || t.lo_on || t.rate.used());
+        let bad: Vec<&str> = self.tools.iter().filter(|t| alarm::violations(t).iter().any(|v| v.is_some()) || t.fast.contains(&true)).map(|t| t.name.as_str()).collect();
+        // an unmeasured tool must not be reported as within its limit
+        let unknown = self.tools.iter().any(|t| (t.hi_on || t.lo_on) && !t.reading.value.is_finite());
+        let result = match () {
+            _ if !bad.is_empty() => format!("\u{2}{}", trf!("Grenze verletzt: {names}", names = bad.join(", "))),
+            _ if unknown => tr("kein Wert").into(),
+            _ if watched => tr("eingehalten").into(),
+            _ => String::new(),
+        };
+        let cells = vec![time, num(fmt_t(self.stats.max, u)), num(fmt_t(self.stats.min, u)), result];
+        let small = self.render_capture(1, false);
+        let small = image::imageops::thumbnail(&small, 96, (96 * small.height() / small.width().max(1)).clamp(1, 128));
+        let pic = egui::ColorImage::from_rgb([small.width() as usize, small.height() as usize], small.as_raw());
+        self.report.next += 1;
+        let thumb = self.egui_ctx.load_texture(format!("bericht{}", self.report.next), pic, egui::TextureOptions::LINEAR);
+        self.report.pages.push(Page { id: self.report.next, title: String::new(), notes: String::new(), html, cells, thumb });
+        Ok(())
+    }
+
+    fn pages_ui(ui: &mut egui::Ui, f: &mut ReportForm) {
+        let (mut del, mut swap) = (None, None);
+        let n = f.pages.len();
+        for (i, p) in f.pages.iter_mut().enumerate() {
+            ui.push_id(p.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new(&p.thumb).max_size(Vec2::new(84.0, 84.0))).on_hover_text(&p.cells[0]);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let hint = p.heading(i);
+                            ui.add(egui::TextEdit::singleline(&mut p.title).hint_text(hint).desired_width(170.0)).on_hover_text(tr("Überschrift dieses Bildes"));
+                            if ui.add_enabled(i > 0, egui::Button::new("⬆")).on_hover_text(tr("nach oben")).clicked() {
+                                swap = Some((i, i - 1));
+                            }
+                            if ui.add_enabled(i + 1 < n, egui::Button::new("⬇")).on_hover_text(tr("nach unten")).clicked() {
+                                swap = Some((i, i + 1));
+                            }
+                            if ui.button("🗑").on_hover_text(tr("Bild aus dem Bericht nehmen")).clicked() {
+                                del = Some(i);
+                            }
+                        });
+                        ui.add(egui::TextEdit::multiline(&mut p.notes).hint_text(tr("Bemerkung zu diesem Bild")).desired_rows(2).desired_width(290.0));
+                    });
+                });
+            });
+        }
+        if let Some((a, b)) = swap {
+            f.pages.swap(a, b);
+        }
+        if let Some(i) = del {
+            f.pages.remove(i);
+        }
     }
 
     pub(super) fn save_report(&mut self) -> Option<PathBuf> {
@@ -210,20 +366,38 @@ impl ThermoApp {
 
     pub(super) fn report_window(&mut self, ctx: &egui::Context) {
         let mut open = self.report.open;
-        let mut save = None;
+        let (mut save, mut add) = (None, false);
         egui::Window::new(tr("📄 Messbericht")).open(&mut open).collapsible(false).default_pos([420.0, 140.0]).default_width(420.0).show(ctx, |ui| {
-            let f = &mut self.report;
-            egui::Grid::new("report").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                for (label, text, hint) in [(tr("Titel"), &mut f.title, tr("Messbericht Wärmebild")), (tr("Messobjekt / Ort"), &mut f.object, ""), (tr("Bearbeitet von"), &mut f.person, "")] {
-                    ui.label(label);
-                    ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(270.0));
+            let most = (ctx.content_rect().height() - 190.0).max(200.0);
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                let f = &mut self.report;
+                egui::Grid::new("report").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    for (label, text, hint) in [(tr("Titel"), &mut f.title, tr("Messbericht Wärmebild")), (tr("Messobjekt / Ort"), &mut f.object, ""), (tr("Bearbeitet von"), &mut f.person, "")] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(270.0));
+                        ui.end_row();
+                    }
+                    ui.label(tr("Bemerkungen"));
+                    ui.add(egui::TextEdit::multiline(&mut f.notes).desired_rows(3).desired_width(270.0));
                     ui.end_row();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    add = ui.add_enabled(f.pages.len() < MAX_PAGES, egui::Button::new(tr("➕ Gezeigtes Bild aufnehmen"))).on_hover_text(tr("Mehrere Bilder in einem Bericht: jedes mit seinen Messwerten und Einstellungen von jetzt. Dazwischen können Sie weitermessen oder andere Aufnahmen öffnen.")).clicked();
+                    if !f.pages.is_empty() {
+                        ui.label(trf!("Im Bericht: {n}", n = f.pages.len()));
+                        if ui.button(tr("Alle entfernen")).clicked() {
+                            f.pages.clear();
+                        }
+                    }
+                });
+                Self::pages_ui(ui, f);
+                if f.pages.is_empty() {
+                    ui.label(RichText::new(tr("Der Bericht enthält das gezeigte Bild, alle Messwerkzeuge, die Einstellungen, den Verlauf und die Alarme – in einer einzigen Datei, die jeder Browser ohne Internet öffnet und druckt. Diese Angaben stehen nur im Bericht und werden sonst nirgends gespeichert.")).color(colors().muted).small());
+                } else {
+                    ui.checkbox(&mut f.course, tr("Verlauf und Alarme anfügen")).on_hover_text(tr("Der Verlauf und die Alarme, wie sie beim Speichern zu sehen sind."));
+                    ui.label(RichText::new(tr("In den Bericht kommen nur die aufgenommenen Bilder. Die Sammlung bleibt bis zum Beenden des Programms erhalten; Sprache und Einheit gelten wie beim Aufnehmen.")).color(colors().muted).small());
                 }
-                ui.label(tr("Bemerkungen"));
-                ui.add(egui::TextEdit::multiline(&mut f.notes).desired_rows(4).desired_width(270.0));
-                ui.end_row();
             });
-            ui.label(RichText::new(tr("Der Bericht enthält das gezeigte Bild, alle Messwerkzeuge, die Einstellungen, den Verlauf und die Alarme – in einer einzigen Datei, die jeder Browser ohne Internet öffnet und druckt. Diese Angaben stehen nur im Bericht und werden sonst nirgends gespeichert.")).color(colors().muted).small());
             ui.horizontal(|ui| {
                 if ui.button(tr("Speichern und öffnen")).clicked() {
                     save = Some(true);
@@ -234,6 +408,11 @@ impl ThermoApp {
             });
         });
         self.report.open = open;
+        if add {
+            if let Err(e) = self.add_page() {
+                self.alert(trf!("Bild nicht in den Bericht aufgenommen: {e}", e = e));
+            }
+        }
         if let Some(show) = save {
             if let Some(p) = self.save_report() {
                 if show {
@@ -421,6 +600,59 @@ mod tests {
             assert!(!visible.contains(word), "{word} in:\n{visible}");
         }
         assert!(app.report_html().unwrap().contains("<html lang=\"de\">"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn report_with_several_pictures() {
+        let (mut app, dir) = measuring_app("bericht_mehrere");
+        assert!(app.report.pages.is_empty());
+        app.add_page().unwrap();
+        // measuring goes on: the first picture keeps its values
+        let first = app.tools[0].fmt(app.tools[0].reading.value, app.unit);
+        (app.tools[0].hi_on, app.tools[0].hi) = (true, -50.0);
+        app.emission.emissivity = 0.5;
+        app.process(&app.egui_ctx.clone());
+        let second = app.tools[0].fmt(app.tools[0].reading.value, app.unit);
+        assert_ne!(first, second);
+        app.add_page().unwrap();
+        app.report.pages[0].title = "Lager <links>".into();
+        app.report.pages[1].notes = "zu heiß & laut".into();
+        let h = app.report_html().unwrap();
+        assert_eq!((h.matches("<section>").count(), h.matches("</section>").count(), h.matches("base64,").count()), (2, 2, 2));
+        let parts: Vec<&str> = h.split("<section>").collect();
+        assert!(parts[1].contains("<h2>1. Lager &lt;links&gt;</h2>") && parts[1].contains(&first) && !parts[1].contains(&second));
+        assert!(parts[2].contains("<h2>2. Bild 2</h2>") && parts[2].contains(&second) && parts[2].contains("zu heiß &amp; laut") && parts[2].contains(">0,50"));
+        assert!(parts[0].contains(&format!("class=\"alarm\">Grenze verletzt: {}", app.tools[0].name)), "{}", parts[0]);
+        assert_eq!(h.matches("<table>").count(), h.matches("</table>").count());
+        assert!(!h.contains("http") && !h.contains("<h2>Alarme") && !h.contains("<h2>Temperaturverlauf"));
+        // other order; the curve only when wanted
+        app.report.pages.swap(0, 1);
+        app.report.course = true;
+        for _ in 0..3 {
+            app.last_sample = -1e9;
+            std::thread::sleep(Duration::from_millis(5));
+            app.sample_history();
+        }
+        let h = app.report_html().unwrap();
+        assert!(h.contains("<h2>2. Lager &lt;links&gt;</h2>") && h.contains("<h2>Temperaturverlauf"));
+        // it can be saved without any picture on display
+        app.stop_source();
+        (app.frame, app.temps) = (None, Vec::new());
+        assert!(app.add_page().is_err());
+        assert!(std::fs::read_to_string(app.save_report().unwrap()).unwrap().contains("<h2>1. Bild 1</h2>"));
+        app.report.pages.clear();
+        assert!(app.report_html().is_err(), "ohne Sammlung wie immer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn number_of_pictures_is_limited() {
+        let (mut app, dir) = measuring_app("bericht_viele");
+        for _ in 0..MAX_PAGES {
+            app.add_page().unwrap();
+        }
+        assert!(app.add_page().unwrap_err().contains("40") && app.report.pages.len() == MAX_PAGES);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

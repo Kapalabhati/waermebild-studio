@@ -65,7 +65,8 @@ mit hellem und dunklem Design.
 - Standbild: nur die Anzeige hält an, Messung, Alarme und Aufnahmen laufen weiter
 - Tastenkürzel und Hilfe im Programm (F1)
 - *neu nach Version 0.8.0:* Taupunkt als Isotherme, Farbbereich an der Farbskala ziehen, Farben nach Häufigkeit,
-  Emissionsgrad aus einer bekannten Temperatur berechnen, Vollbild mit großen Messwerten (F11)
+  Emissionsgrad aus einer bekannten Temperatur berechnen, Vollbild mit großen Messwerten (F11), Bild mit dem Mausrad
+  vergrößern
 
 **Messen**
 - bis zu 16 Messpunkte, Messbereiche und Messlinien, jeweils mit Alarmgrenzen
@@ -77,14 +78,16 @@ mit hellem und dunklem Design.
 - Alarme mit Ton, Foto und Protokoll (Beginn, Dauer, Spitzenwert); bei Bereichen und Linien auf Max, Mittel oder Min
 - Temperaturverlauf als Kurve, Export als CSV (Datum/Uhrzeit auf die Millisekunde und
   vergangene Millisekunden), mit dem Mausrad vergrößern; Differenzen mit eigener Skala rechts
-- *neu nach Version 0.8.0:* Marken mit Text im Verlauf, Wartezeit für Alarme, Werkzeuge kopieren und pixelgenau setzen
+- *neu nach Version 0.8.0:* Marken mit Text im Verlauf, Wartezeit für Alarme, Werkzeuge kopieren und pixelgenau setzen,
+  Alarm bei schneller Änderung (K je Minute)
 
 **Aufnehmen**
 - Foto, Intervall-Fotos, Video (AVI/MJPEG)
 - Bilder werden beschriftet: Messwerte an den Werkzeugen, Farbskala mit Temperaturen,
   Datum/Uhrzeit und Max/Min/Mitte (einzeln abschaltbar)
 - Rohdaten-Aufzeichnung (`.tcraw`) samt Emissionswerten und Messwerkzeugen, Temperatur-Tabelle pro Bild (`.csv`)
-- *neu nach Version 0.8.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden
+- *neu nach Version 0.8.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden; Rohdaten bei Alarm mit bis zu 60 Sekunden
+  Vorlauf
 - fortlaufendes Temperatur-Protokoll als CSV
 - lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
 
@@ -129,6 +132,7 @@ mit hellem und dunklem Design.
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
 - zwei Aufnahmen vergleichen: Differenzbild und Differenz je Messwerkzeug
 - Messbericht als druckbare HTML-Datei, die ohne Internet auskommt
+- *neu nach Version 0.8.0:* Übersicht der Aufnahmen mit Vorschaubildern, Messbericht mit mehreren Bildern
 - Aufnahme als Video oder Einzelbilder ausgeben
 - Histogramm und Bereichsanalyse (Maximum, Minimum, Mittelwert, Median, Streuung, Spannweite,
   Anteil über einer Schwelle)
@@ -209,8 +213,9 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 src/
 ├── main.rs       Programmstart, Kommandozeile (--screenshot, --size, --lang, --theme)
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
-├── app/          alarm (Alarme), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), export (Video/Bilder),
-│                 full (Vollbild), known (ε aus Temperatur), marks (Marken), scale (Farbskala),
+├── app/          alarm (Alarme), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
+│                 export (Video/Bilder), full (Vollbild), gallery (Übersicht), known (ε aus Temperatur),
+│                 marks (Marken), rate (schnelle Änderung), scale (Farbskala), zoom (Vergrößern),
 │                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)
 ├── camera.rs     Kamera über den Windows-Kameratreiber (UVC) und Demo-Quelle
 ├── usbcam.rs     Kamera direkt per USB (libusbK/WinUSB)

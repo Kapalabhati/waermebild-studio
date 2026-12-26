@@ -74,7 +74,7 @@ Kommt 5 Sekunden lang kein Bild, steht das in der Statuszeile. *Mit echter Kamer
 
 | Bereich | Inhalt |
 |---|---|
-| **Oben** | Quelle, **Trennen/Verbinden**, **Suchen**, **Öffnen** · **Foto**, **Video**, **Intervall**, **Rohdaten**, **Protokoll**, **Stream** · **Auswertung** |
+| **Oben** | Quelle, **Trennen/Verbinden**, **Suchen**, **Öffnen**, 🗂 Übersicht der Aufnahmen · **Foto**, **Video**, **Intervall**, **Rohdaten**, **Protokoll**, **Stream** · **Auswertung** |
 | **Links** | Werkzeuge: Auswählen, Punkt, Bereich, Linie · Marken für heißesten Punkt, kältesten Punkt und Bildmitte · Standbild · Drehen · Spiegeln · Vollbild · alle Werkzeuge löschen · Hilfe |
 | **Mitte** | Wärmebild und Farbskala; bei geöffneten Aufnahmen darunter die Wiedergabe |
 | **Rechts** | Reiter **Messwerte**, **Bild**, **Emission**, **Aufnahme** und **CAN** |
@@ -90,6 +90,15 @@ helles oder dunkles Design stehen im Reiter **Bild**, siehe [14.1](#141-sprache-
 Bildmitte und die Hauptwerte der Messwerkzeuge, gut lesbar aus der Ferne. Werte im Alarm sind rot. Welche der ersten drei
 erscheinen, bestimmen die Marken ▲ ▼ ⊕. Messung, Alarme und Aufnahmen laufen weiter, Meldungen erscheinen oben. Der Knopf
 **Vollbild beenden** rechts oben, **Esc** oder **F11** führen zurück.
+
+**Bild vergrößern** (*neu nach Version 0.8.0*): Das **Mausrad** über dem Bild oder die Tasten **+** und **−** vergrößern bis 16-fach; mit
+dem Mausrad bleibt die Stelle unter dem Zeiger stehen. Zum Verschieben mit der **mittleren Maustaste** ziehen, beim Auswählen
+(☝) auch mit der linken neben den Werkzeugen. Der Knopf **🔍 … ✕** rechts oben im Bild oder die Taste **0** zeigt wieder alles.
+Messpunkte, Griffe und Marken treffen auch vergrößert genau, ebenso bei gedrehtem oder gespiegeltem Bild. Das Vergrößern ändert
+nur die Ansicht: Maximum, Minimum und Mittelwert gelten weiter für das ganze Bild, und Fotos, Videos, Bericht und Stream zeigen
+es ganz. Die Kamera sieht dadurch nicht schärfer, siehe [4.4](#44-abstand-und-größe-des-objekts).
+
+![Dreifach vergrößertes Bild mit dem Knopf zum Zurücksetzen](images/vergroessern.jpg)
 
 ### 2.1 Kleine Fenster
 
@@ -368,6 +377,7 @@ Im Reiter **Messwerte** hat jedes Werkzeug eine Karte:
 | **im Verlauf** | Kurve ein- oder ausblenden |
 | **eigenes ε** | eigener Emissionsgrad, siehe [4.7](#47-verschiedene-materialien-im-selben-bild) |
 | **Alarm >**, **Alarm <** | obere und untere Grenze, siehe [Alarme](#7-alarme) |
+| **Alarm, wenn der Wert** steigt, fällt | Grenze für die Geschwindigkeit, siehe [7.3](#73-alarm-bei-schneller-änderung) |
 
 Für **Differenz ΔT** zählt der Hauptwert. Bei Linien und Bereichen ist das der erste gewählte aus Max, Mittel, Min.
 
@@ -407,12 +417,57 @@ Unter **Messwerte → Alarme**:
 | **Ton** | an | wiederholt sich alle drei Sekunden, bis der Wert wieder passt oder **Ton aus** gedrückt wird. Ein neuer Alarm ist wieder zu hören. **Ton testen** spielt ihn zur Probe. *Am Lautsprecher noch nicht geprüft* |
 | **Foto** | aus | `alarm_….png` im Speicherort, höchstens alle zehn Sekunden eines |
 | **Protokoll (CSV)** | aus | `alarme_….csv` mit einer Zeile je Alarm: Beginn, Ende, Dauer, Werkzeug, Grenze, Spitzenwert, Quelle und Foto |
+| **Rohdaten mit Vorlauf** | aus | *neu nach Version 0.8.0*: eigene Aufnahme je Alarm, siehe [7.4](#74-rohdaten-mit-vorlauf) |
 
 - Ein Alarm endet, wenn der Wert eine Sekunde lang wieder innerhalb der Grenzen liegt.
 - Ein laufender Alarm steht sofort im Protokoll. Die Spalte „Grenze“ nennt den Wert, wenn nicht das Maximum zählt, zum Beispiel
   „Mittel über“. Nach 2000 Alarmen beginnt eine neue Datei; ein dann noch laufender Alarm steht in beiden.
 - Zählen für die beiden Grenzen verschiedene Werte, können beide Alarme gleichzeitig laufen.
 - In geöffneten Aufnahmen werden Alarme nur angezeigt, mit Uhrzeit und Dauer der Aufnahme.
+
+### 7.3 Alarm bei schneller Änderung
+
+*Neu nach Version 0.8.0.* Ein Bauteil, das plötzlich heiß wird, fällt so auf, bevor eine feste Grenze erreicht ist.
+
+1. Das Werkzeug anklicken. In seiner Karte steht **Alarm, wenn der Wert**: **steigt**, **fällt** oder beides ankreuzen.
+2. Die Grenze in K je Minute eintragen, 2 bis 1000. Vorgabe ist 10.
+3. Daneben steht die gemessene Geschwindigkeit. Sie hilft, die Grenze passend zu wählen.
+
+Gemessen wird der Hauptwert des Werkzeugs über 10 Sekunden, bei Grenzen unter 9 K/min länger (bei 3 K/min 30 s, bei 2 K/min
+45 s). So lange dauert es auch nach dem Einschalten. Rauschen und Ausreißer, die kürzer als etwa ein Sechstel dieser Zeit sind,
+zählen nicht. Der Alarm endet, wenn die Geschwindigkeit unter 80 % der Grenze fällt.
+
+**Verschlusskorrektur:** Viele Kameras gleichen sich regelmäßig mit einem Verschluss ab (es klickt), und alle Werte springen
+etwas. Das Programm erkennt, wenn sich das ganze Bild auf einmal ändert, und beginnt die Messung neu; ein laufender Alarm bleibt
+dabei bestehen. Gleiches gilt, wenn die Kamera geschwenkt oder das Werkzeug verschoben wird. Korrigiert die Kamera öfter, als die
+Messung dauert, kommt keine zustande: Bleibt **wird gemessen …** stehen, die Grenze höher wählen. *Mit simuliertem Rauschen und
+simulierten Korrekturen geprüft, mit echter Kamera noch nicht.*
+
+Nötig ist mindestens ein Bild je Sekunde, bei Intervall-Serien und langsamen Zeitraffern gibt es diesen Alarm daher nicht. Im
+Alarmprotokoll steht in der Spalte „Grenze“ Anstieg oder Abfall und als Einheit K/min.
+
+### 7.4 Rohdaten mit Vorlauf
+
+*Neu nach Version 0.8.0.* **Messwerte → Alarme → Rohdaten mit Vorlauf** speichert jeden Alarm als eigene Aufnahme
+`alarm_….tcraw`, die schon vor dem Alarm beginnt.
+
+![Alarm mit laufender Aufzeichnung und den Einstellungen dazu](images/alarm-vorlauf.jpg)
+
+| Einstellung | Vorgabe | Bedeutung |
+|---|---|---|
+| **Vorlauf** | 30 s | 0 bis 60 s vor dem Alarm |
+| **Nachlauf** | 10 s | 1 bis 600 s nach dem Ende des letzten Alarms |
+| **höchstens** | 10 min | Länge nach Beginn des Alarms, 1 bis 240 min. Danach endet die Datei; erst ein neuer Alarm beginnt die nächste |
+
+- **Arbeitsspeicher:** Der Vorlauf wird ständig bereitgehalten. Darunter steht, wie viel er belegt und wie viel es höchstens
+  werden, bei 30 s etwa 70 MB. Mehr als etwa 150 MB nimmt das Programm nie; bei sehr großen oder schnellen Bildern wird der
+  Vorlauf dann kürzer.
+- **Mehrere Alarme** während der Aufnahme oder im Nachlauf kommen in dieselbe Datei. Beim Öffnen steht jeder als Marke im Verlauf.
+- **Eine Wartezeit** am Werkzeug zählt nicht zum Vorlauf. Bei 20 s Wartezeit also mindestens 20 s Vorlauf wählen.
+- **Eine laufende Rohdaten-Aufnahme** ist davon unabhängig, auch ihr Zeitraffer. Die Alarm-Datei enthält immer jedes Bild.
+- **Wenig Platz:** Unter 200 MB endet die Datei ordentlich, und es beginnt keine neue. Der Alarm selbst läuft weiter.
+- Drehen um 90°, **Trennen** und das Beenden des Programms schließen die Datei. Ohne Kamera endet sie nach dem Nachlauf.
+- Im Alarmprotokoll nennt eine zusätzliche Spalte „Rohdaten“ die Datei.
 
 > Das Programm ist kein Sicherheitssystem. Für Brand- oder Personenschutz darf es nicht die einzige Überwachung sein.
 
@@ -465,6 +520,7 @@ erst im nächsten Protokoll.
 | **Intervall-Fotos** | Fotoserie in einem eigenen Ordner | langsame Vorgänge über Stunden |
 | **Video** | AVI (MJPEG), dazu auf Wunsch Messwerte als CSV | Vorführen |
 | **Protokoll** | CSV mit den Messwerten | lange Messungen ohne Bilder |
+| **Rohdaten mit Vorlauf** | `alarm_….tcraw` je Alarm | seltene Ereignisse, siehe [7.4](#74-rohdaten-mit-vorlauf) |
 
 Videos und Fotos ohne Rohdaten sind nur Bilder. Emissionsgrad und Messwerkzeuge lassen sich darin nicht mehr ändern.
 
@@ -517,6 +573,15 @@ aufheben. Fehlt sie, öffnet sich die Aufnahme mit den jetzigen Einstellungen.
 - **`.csv`**: Temperatur-Tabelle. Das Programm fragt nach den Emissionswerten, mit denen sie gespeichert wurde. Wer sie nicht
   kennt, lässt die Vorgaben stehen; angezeigt werden dann genau die Werte der Tabelle.
 
+**Übersicht der Aufnahmen** (*neu nach Version 0.8.0*): **🗂** neben **Öffnen** oder **Aufnahme → Speicherort → Übersicht** zeigt alle
+Rohdaten im Speicherort mit einem kleinen Bild, die neuesten zuerst. Dazu stehen Zeit, Größe, Dauer, kleinste und größte
+Temperatur und die Zahl der Alarme. Ein Ordner mit Rohdaten, etwa eine Intervall-Serie, ist ein Eintrag. Das Feld oben sucht im
+Namen, **Neu einlesen** holt inzwischen gespeicherte Dateien dazu. Das Bild stammt aus der Mitte der Aufnahme, bei Serien vom
+ersten Foto; gerechnet wird mit den Emissionswerten der Begleitdatei. Bei unlesbaren Dateien steht der Grund. Videos und Fotos
+ohne Rohdaten erscheinen nicht. **Öffnen** beendet wie sonst auch das Live-Bild.
+
+![Übersicht der Aufnahmen mit Vorschaubildern](images/uebersicht.jpg)
+
 Weichen die gespeicherten Einstellungen ab, fragt ein blauer Streifen: **Übernehmen** oder **Aktuelle behalten**.
 
 **Wiedergabe:** Leertaste spielt ab und hält an, ⏮ ⏭ gehen von Bild zu Bild, ein Klick in den Verlauf springt zu dieser
@@ -562,6 +627,20 @@ dazwischen nicht bewegen.
 **Aufnahme → Messbericht …** oder im Fenster **Auswertung**. Titel, Messobjekt, Name und Bemerkungen sind freiwillig. Es entsteht
 eine HTML-Datei mit Bild, Messwerten, Grenzen, Verlauf samt Marken und Alarmen. Sie öffnet sich ohne Internet in jedem Browser und
 lässt sich dort drucken oder als PDF sichern. Die Angaben stehen nur im Bericht und werden sonst nirgends gespeichert.
+
+**Mehrere Bilder in einem Bericht** (*neu nach Version 0.8.0*):
+
+1. Im Fenster **Messbericht** **➕ Gezeigtes Bild aufnehmen** drücken. Bild, Messwerte, Grenzen und Einstellungen sind damit
+   festgehalten.
+2. Weitermessen oder eine andere Aufnahme öffnen und das nächste Bild aufnehmen, bis zu 40. Das Fenster darf dazwischen
+   geschlossen werden.
+3. Jedem Bild eine Überschrift und eine Bemerkung geben, mit ⬆ ⬇ ordnen, mit 🗑 herausnehmen.
+4. **Speichern und öffnen**. Vorn steht eine Übersicht mit Höchst- und Tiefstwert und dem Ergebnis der Grenzen, danach jedes
+   Bild auf einem neuen Blatt.
+
+Im Bericht stehen dann nur die aufgenommenen Bilder, nicht das gerade gezeigte. **Verlauf und Alarme anfügen** hängt beides an,
+wie es beim Speichern zu sehen ist. Die Sammlung bleibt nach dem Speichern erhalten, geht aber beim Beenden des Programms
+verloren; **Alle entfernen** leert sie. Sprache und Einheit gelten wie beim Aufnehmen.
 
 ### 10.5 Als Video oder Einzelbilder ausgeben
 
@@ -625,6 +704,8 @@ Wer Werkzeuge hinzufügt, löscht oder umbenennt, muss die DBC-Datei neu exporti
 2. Rechteck über das Bauteil, **Alarm >** mit **Max** und der zulässigen Temperatur.
 3. Glänzt das Gehäuse, bei ausgeschaltetem Gerät einen matten Messfleck aufbringen.
 4. **Rohdaten** und **Protokoll** starten, dann die Baugruppe einschalten.
+5. Für die Dauerüberwachung statt durchgehender Rohdaten **Rohdaten mit Vorlauf** einschalten, siehe
+   [7.4](#74-rohdaten-mit-vorlauf).
 
 ### Erwärmung beim Einschalten zeigen
 
@@ -710,6 +791,8 @@ Einblendungen im Wärmebild haben in beiden Designs dunkle Kästchen, damit sie 
 | Strg+Z · Strg+Y | rückgängig · wiederherstellen |
 | Strg+O · F1 | Aufnahme öffnen · Hilfe |
 | F11 | Vollbild an und aus, auch mit Esc beenden |
+| Mausrad · + · − | Bild vergrößern und verkleinern |
+| 0 | ganzes Bild zeigen |
 
 Beim Tippen in einem Eingabefeld sind die Kürzel aus.
 
@@ -731,6 +814,8 @@ Beim Tippen in einem Eingabefeld sind die Kürzel aus.
 | Kein weiteres Werkzeug möglich | 16 sind belegt: eines löschen |
 | Alarm bei zu kalter Stelle bleibt aus | bei „Alarm <“ **Min** statt Max wählen |
 | Alarm kommt bei jedem kurzen Ausreißer | **Alarm erst nach** auf einige Sekunden stellen, siehe [7.1](#71-grenze-einstellen) |
+| Alarm bei schneller Änderung kommt nicht | steht dort dauernd **wird gemessen …**, die Grenze höher wählen, siehe [7.3](#73-alarm-bei-schneller-änderung) |
+| Ein Teil des Bildes fehlt | es ist vergrößert: Taste **0** oder **🔍 … ✕** im Bild |
 | Alarmton stört | **Messwerte → Alarme → Ton aus**, oder das Häkchen **Ton** entfernen |
 | Aufnahme endet von selbst | roten Streifen lesen: Datenträger voll oder entfernt |
 | „Die Bilder sind verschieden groß“ | beide Aufnahmen gleich drehen |
@@ -781,13 +866,14 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 | `verlauf_export_….csv` | CSV-Export des Verlaufs |
 | `temperaturen_….csv`, `rohbild_….tcraw` | einzelnes Bild aus der Auswertung |
 | `alarm_….png`, `alarme_….csv` | Alarm-Fotos und Alarmprotokoll |
+| `alarm_….tcraw`, `….tcraw.txt` | Rohdaten eines Alarms mit Vorlauf |
 | `bericht_….html`, `vergleich_…` | Messbericht und Vergleich |
 | `aufnahme_….avi`, `bilder_…` | ausgegebene Aufnahme |
 
 **`.tcraw`** – Kopf: `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert. Danach je Bild die Zeit in ms
 (f64) und die Rohwerte (u16, Kelvin × 64).
 
-**`.tcraw.txt`** – lesbarer Text: Startzeit, Emissionswerte und Messwerkzeuge.
+**`.tcraw.txt`** – lesbarer Text: Startzeit, Emissionswerte und Messwerkzeuge, bei Alarm-Aufzeichnungen auch die Alarme.
 
 **Temperatur-Tabelle `.csv`** – eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen.
 

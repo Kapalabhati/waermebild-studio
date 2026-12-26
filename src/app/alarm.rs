@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 const QUIET: Duration = Duration::from_secs(1);
 /// Not more than one alarm photo in this time.
 const PHOTO_GAP: Duration = Duration::from_secs(10);
+/// So long an alarm about the speed goes on while the speed is not known.
+const UNKNOWN: Duration = Duration::from_secs(60);
 /// A longer pause without pictures ends the waiting time before an alarm.
 const GAP: Duration = Duration::from_secs(5);
 const SOUND_EVERY: Duration = Duration::from_secs(3);
@@ -19,6 +21,8 @@ pub struct Alarm {
     name: String,
     /// above the upper limit (else below the lower one)
     over: bool,
+    /// about the speed of the change: `over` = rising, limit and peak in K/min
+    rate: bool,
     /// which value of a line or an area counts; `None` = the tool has only one
     metric: Option<Metric>,
     limit: f32,
@@ -32,13 +36,17 @@ pub struct Alarm {
     pub ended: Option<chrono::DateTime<chrono::Local>>,
     source: String,
     pub photo: String,
+    /// raw recording this alarm is in
+    raw: String,
     /// sound switched off for this alarm
     ack: bool,
 }
 
 impl Alarm {
     fn fmt(&self, v: f32, u: TempUnit) -> String {
-        if self.diff {
+        if self.rate {
+            rate::fmt_rate(v, u)
+        } else if self.diff {
             fmt_diff(v, u)
         } else {
             fmt_t(v, u)
@@ -46,12 +54,18 @@ impl Alarm {
     }
 
     pub fn limit_text(&self, u: TempUnit) -> String {
+        if self.rate {
+            return rate::rate_text(self.over, self.limit, u);
+        }
         limit_text(self.metric, self.over, &self.fmt(self.limit, u))
     }
 
     /// Side for the table: „über“, „unter“ or e.g. „Mittel über“. The maximum is not named, as
     /// in tables written before there was a choice.
     fn side(&self) -> String {
+        if self.rate {
+            return if self.over { "Anstieg" } else { "Abfall" }.into();
+        }
         let m = self.metric.filter(|m| *m != Metric::Max).map(|m| format!("{} ", m.name())).unwrap_or_default();
         format!("{m}{}", if self.over { "über" } else { "unter" })
     }
@@ -124,7 +138,12 @@ impl Alarms {
     }
 
     pub fn is_open(&self, tool: u32, over: bool) -> bool {
-        self.list.iter().any(|a| a.ended.is_none() && a.tool == tool && a.over == over)
+        self.list.iter().any(|a| a.ended.is_none() && !a.rate && a.tool == tool && a.over == over)
+    }
+
+    /// Is there an alarm because of the speed, rising or falling?
+    pub fn is_fast(&self, tool: u32, up: bool) -> bool {
+        self.list.iter().any(|a| a.ended.is_none() && a.rate && a.tool == tool && a.over == up)
     }
 
     fn loud(&self) -> bool {
@@ -181,6 +200,23 @@ impl ThermoApp {
             // limit switched off, another value chosen for it, tool deleted, the other limit exceeded
             // instead or gone back in an opened recording: over at once
             let back = !live && now < a.last_out;
+            if a.rate {
+                let r = tool.filter(|t| !back && t.rate.on(a.over)).map(|t| t.rate);
+                let fast = r.and_then(|r| r.alarm(a.over, true));
+                if let (Some(true), Some(v)) = (fast, r.and_then(|r| r.now)) {
+                    a.last_out = now;
+                    a.seconds = (now - a.began_at).as_secs_f64();
+                    a.peak = if a.over { a.peak.max(v) } else { a.peak.min(v) };
+                }
+                // not known for a while after a shutter correction: goes on meanwhile
+                let quiet = if fast.is_none() { UNKNOWN } else { QUIET };
+                if r.is_none() || fast != Some(true) && now - a.last_out >= quiet {
+                    a.ended = Some(a.began + chrono::Duration::milliseconds((a.seconds * 1000.0) as i64));
+                    self.alarms.dirty = true;
+                    msgs.push(trf!("Alarm {name} beendet nach {secs} s (Spitzenwert {peak})", name = a.name, secs = fmt_num(a.seconds as f32, 1), peak = a.fmt(a.peak, self.unit)));
+                }
+                continue;
+            }
             let watched = !back
                 && tool.is_some_and(|t| {
                     let on = if a.over { t.hi_on } else { t.lo_on };
@@ -229,6 +265,7 @@ impl ThermoApp {
                 tool: t.id,
                 name: t.name.clone(),
                 over,
+                rate: false,
                 metric: t.limit_metric(over),
                 limit,
                 peak,
@@ -240,9 +277,34 @@ impl ThermoApp {
                 ended: None,
                 source: source.clone(),
                 photo: String::new(),
+                raw: String::new(),
                 ack: false,
             };
             msgs.push(trf!("⚠ Alarm {name}: {value} ({limit})", name = a.name, value = a.fmt(value, self.unit), limit = a.limit_text(self.unit)));
+            started.push(a);
+        }
+        for (t, up) in self.tools.iter().flat_map(|t| [(t, true), (t, false)]) {
+            let Some(v) = t.rate.now.filter(|_| t.rate.alarm(up, false) == Some(true) && !self.alarms.is_fast(t.id, up)) else { continue };
+            let a = Alarm {
+                tool: t.id,
+                name: t.name.clone(),
+                over: up,
+                rate: true,
+                metric: None,
+                limit: t.rate.most,
+                peak: v,
+                diff: true,
+                began: time,
+                began_at: now,
+                last_out: now,
+                seconds: 0.0,
+                ended: None,
+                source: source.clone(),
+                photo: String::new(),
+                raw: String::new(),
+                ack: false,
+            };
+            msgs.push(trf!("⚠ Alarm {name}: {value} ({limit})", name = a.name, value = a.fmt(v, self.unit), limit = a.limit_text(self.unit)));
             started.push(a);
         }
         let fresh = started.len();
@@ -264,6 +326,15 @@ impl ThermoApp {
             return;
         }
         self.trim_alarms();
+        if fresh > 0 {
+            let names: Vec<String> = self.alarms.list.iter().rev().take(fresh).rev().map(|a| format!("{}: {}", a.name, a.limit_text(self.unit))).collect();
+            if let Some(file) = self.event_alarm(&names, now) {
+                for a in self.alarms.list.iter_mut().rev().take(fresh) {
+                    a.raw = file.clone();
+                }
+            }
+        }
+        self.event_tick(now, self.alarms.open() > 0);
         let al = &mut self.alarms;
         if fresh > 0 {
             al.dirty = true;
@@ -368,8 +439,11 @@ impl ThermoApp {
             t.push('\u{feff}');
         }
         let head = ["Beginn", "Ende", "Dauer [s]", "Werkzeug", "Grenze", "Grenzwert", "Spitzenwert", "Einheit", "Quelle", "Foto"];
-        let _ = writeln!(t, "{}", head.join(st.sep()));
-        for a in &self.alarms.list[self.alarms.first..] {
+        // only when used, so that tables without recordings look as always
+        let list = &self.alarms.list[self.alarms.first..];
+        let raw = list.iter().any(|a| !a.raw.is_empty());
+        let _ = writeln!(t, "{}{}", head.join(st.sep()), if raw { format!("{}Rohdaten", st.sep()) } else { String::new() });
+        for a in list {
             let conv = |v: f32| st.num(if a.diff { u.from_diff(v) } else { u.from_c(v) }, 2);
             let time = |d: chrono::DateTime<chrono::Local>| d.format(if st.german { "%d.%m.%Y %H:%M:%S" } else { "%Y-%m-%d %H:%M:%S" }).to_string();
             let row = [
@@ -380,11 +454,11 @@ impl ThermoApp {
                 a.side(),
                 conv(a.limit),
                 conv(a.peak),
-                if a.diff { u.diff_label() } else { u.label() }.into(),
+                if a.rate { format!("{}/min", u.diff_label()) } else { if a.diff { u.diff_label() } else { u.label() }.into() },
                 st.text(&a.source),
                 a.photo.clone(),
             ];
-            let _ = writeln!(t, "{}", row.join(st.sep()));
+            let _ = writeln!(t, "{}{}", row.join(st.sep()), if raw { format!("{}{}", st.sep(), a.raw) } else { String::new() });
         }
         t
     }
@@ -445,6 +519,7 @@ impl ThermoApp {
                 play_sound(true);
             }
         });
+        self.event_ui(ui);
         ui.label(RichText::new(tr("Grenzen stellen Sie am Messwerkzeug ein. Bei Bereichen und Linien zählt der dort gewählte Wert: Max, Mittel oder Min. Alarme laufen auch hinter einem Standbild weiter.")).color(colors().muted).small());
         if self.alarms.list.is_empty() {
             return;

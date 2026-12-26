@@ -76,7 +76,7 @@ seconds, the status bar says so. *Not yet checked with a real camera.*
 
 | Area | Content |
 |---|---|
-| **Top** | Source, **Disconnect/Connect**, **Search**, **Open** · **Photo**, **Video**, **Interval**, **Raw data**, **Log**, **Stream** · **Analysis** |
+| **Top** | Source, **Disconnect/Connect**, **Search**, **Open**, 🗂 overview of the recordings · **Photo**, **Video**, **Interval**, **Raw data**, **Log**, **Stream** · **Analysis** |
 | **Left** | Tools: select, spot, area, line · markers for hottest point, coldest point and image center · freeze · rotate · flip · full screen · delete all tools · help |
 | **Middle** | Thermal image and color scale; with opened recordings, the playback controls below |
 | **Right** | Tabs **Measure**, **Image**, **Emissivity**, **Capture** and **CAN** |
@@ -92,6 +92,15 @@ dark theme are in the **Image** tab, see [14.1](#141-language-and-theme).
 minimum, image center and the main values of the measurement tools, readable from a distance. Values in alarm are red. The
 markers ▲ ▼ ⊕ decide which of the first three appear. Measuring, alarms and recordings go on, messages appear at the top. The
 button **Leave full screen** at the top right, **Esc** or **F11** lead back.
+
+**Enlarging the image** (*new after version 0.8.0*): The **mouse wheel** over the image or the keys **+** and **−** enlarge it up to
+16 times; with the wheel, the place under the pointer stays where it is. To move the image, drag with the **middle mouse
+button**, or when selecting (☝) also with the left one beside the tools. The button **🔍 … ✕** at the top right of the image or
+the key **0** shows everything again. Spots, handles and markers still hit exactly, also when the image is rotated or flipped.
+Enlarging only changes the view: maximum, minimum and average still apply to the whole image, and photos, videos, report and
+stream show all of it. It does not make the camera sharper, see [4.4](#44-distance-and-size-of-the-object).
+
+![Image enlarged three times with the button to reset it](images/vergroessern.jpg)
 
 ### 2.1 Small windows
 
@@ -364,6 +373,7 @@ In the **Measure** tab, every tool has a card:
 | **in chart** | show or hide the curve |
 | **own ε** | separate emissivity, see [4.7](#47-different-materials-in-the-same-image) |
 | **Alarm >**, **Alarm <** | upper and lower limit, see [Alarms](#7-alarms) |
+| **Alarm when the value is** rising, falling | limit for the speed, see [7.3](#73-alarm-on-fast-change) |
 
 For **Difference ΔT**, the main value counts. For lines and areas, this is the first one selected of Max, Avg, Min.
 
@@ -403,6 +413,7 @@ Under **Measure → Alarms**:
 | **Sound** | on | repeats every three seconds until the value is all right again or **Mute** is pressed. A new alarm can be heard again. **Test sound** plays it as a trial. *Not yet checked on a loudspeaker* |
 | **Photo** | off | `alarm_….png` in the save location, at most one every ten seconds |
 | **Log (CSV)** | off | `alarme_….csv` with one row per alarm: start, end, duration, tool, limit, peak, source and photo |
+| **Raw data with lead time** | off | *new after version 0.8.0*: a recording of its own for every alarm, see [7.4](#74-raw-data-with-lead-time) |
 
 - An alarm ends when the value has been back within the limits for one second.
 - A running alarm is in the log immediately. The “Grenze” (limit) column names the value if it is not the maximum that counts,
@@ -410,6 +421,51 @@ Under **Measure → Alarms**:
   begins; an alarm still running at that point is in both.
 - If different values count for the two limits, both alarms can run at the same time.
 - In opened recordings, alarms are only displayed, with the time and duration of the recording.
+
+### 7.3 Alarm on fast change
+
+*New after version 0.8.0.* A component that suddenly gets hot is noticed before a fixed limit is reached.
+
+1. Click the tool. Its card shows **Alarm when the value is**: tick **rising**, **falling** or both.
+2. Enter the limit in K per minute, 2 to 1000. The default is 10.
+3. The measured speed is shown beside it. It helps to choose a suitable limit.
+
+The main value of the tool is measured over 10 seconds, longer for limits below 9 K/min (30 s at 3 K/min, 45 s at 2 K/min). It
+also takes this long after switching on. Noise and outliers shorter than about one sixth of this time do not count. The alarm
+ends when the speed falls below 80 % of the limit.
+
+**Shutter correction:** Many cameras adjust themselves regularly with a shutter (you hear a click), and all values jump a
+little. The program notices when the whole image changes at once and starts the measurement anew; a running alarm goes on
+meanwhile. The same applies when the camera is moved or the tool is shifted. If the camera corrects itself more often than the
+measurement takes, there is no result: if **measuring …** stays, choose a higher limit. *Checked with simulated noise and
+simulated corrections, not yet with a real camera.*
+
+At least one frame per second is needed, so this alarm does not exist for interval series and slow time lapses. In the alarm
+log, the “Grenze” (limit) column says “Anstieg” (rise) or “Abfall” (fall), and the unit is K/min.
+
+### 7.4 Raw data with lead time
+
+*New after version 0.8.0.* **Measure → Alarms → Raw data with lead time** saves every alarm as a recording of its own,
+`alarm_….tcraw`, which begins before the alarm.
+
+![Alarm with a running recording and its settings](images/alarm-vorlauf.jpg)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Before** | 30 s | 0 to 60 s before the alarm |
+| **After** | 10 s | 1 to 600 s after the end of the last alarm |
+| **at most** | 10 min | length after the alarm began, 1 to 240 min. Then the file ends; only a new alarm begins the next one |
+
+- **Memory:** The time before the alarm is kept ready all the time. Below the settings you see how much memory it takes and how
+  much it can become, about 70 MB for 30 s. The program never takes more than about 150 MB; with very large or fast images the
+  lead time then becomes shorter.
+- **Several alarms** during the recording or the time after it go into the same file. When you open it, each one is a mark in the
+  chart.
+- **A delay** set at the tool does not count as lead time. With a delay of 20 s, choose at least 20 s before the alarm.
+- **A running raw recording** is independent of this, and so is its time lapse. The alarm file always contains every frame.
+- **Little space:** Below 200 MB the file is closed properly and no new one begins. The alarm itself goes on.
+- Rotating by 90°, **Disconnect** and closing the program end the file. Without a camera it ends after the time set.
+- In the alarm log, an additional column “Rohdaten” (raw data) names the file.
 
 > The program is not a safety system. It must not be the only monitoring for fire protection or personal safety.
 
@@ -461,6 +517,7 @@ continuously from now on and is suited to long measurements. **Capture → Tempe
 | **Interval photos** | photo series in its own folder | slow processes over hours |
 | **Video** | AVI (MJPEG), plus measurements as CSV if you like | demonstrations |
 | **Log** | CSV with the measurements | long measurements without images |
+| **Raw data with lead time** | `alarm_….tcraw` for every alarm | rare events, see [7.4](#74-raw-data-with-lead-time) |
 
 Videos and photos without raw data are only pictures. Emissivity and measurement tools can no longer be changed in them.
 
@@ -513,6 +570,15 @@ together. If it is missing, the recording opens with the current settings.
 - **`.csv`**: temperature table. The program asks for the emissivity values it was saved with. If you do not know them, leave the
   defaults; exactly the values of the table are then displayed.
 
+**Overview of the recordings** (*new after version 0.8.0*): **🗂** next to **Open** or **Capture → Save location → Overview** shows all
+raw data in the save location with a small picture, newest first. Time, size, duration, lowest and highest temperature and the
+number of alarms are given with it. A folder with raw data, such as an interval series, is one entry. The field at the top
+searches the names, **Read again** adds files saved in the meantime. The picture is from the middle of the recording, for a
+series from the first photo; it is calculated with the emissivity values of the companion file. For unreadable files, the reason
+is shown. Videos and photos without raw data do not appear. As usual, **Open** ends the live image.
+
+![Overview of the recordings with small pictures](images/uebersicht.jpg)
+
 If the saved settings differ, a blue bar asks: **Apply** or **Keep current**.
 
 **Playback:** the space bar plays and pauses, ⏮ ⏭ go from frame to frame, a click in the chart jumps to that position. Emissivity
@@ -557,6 +623,18 @@ in between.
 **Capture → Report …** or in the **Analysis** window. Title, object, name and notes are optional. The result is one HTML file with
 image, measurements, limits, chart with marks and alarms. It opens in any browser without the internet and can be printed there or saved as
 a PDF. The details you enter appear only in the report and are not saved anywhere else.
+
+**Several images in one report** (*new after version 0.8.0*):
+
+1. In the **Report** window press **➕ Add the image shown**. This keeps the image, measurements, limits and settings as they are.
+2. Go on measuring or open another recording and add the next image, up to 40. The window may be closed in between.
+3. Give every image a heading and a note, sort with ⬆ ⬇, take out with 🗑.
+4. **Save and open**. An overview with highest and lowest value and the result of the limits comes first, then every image on a
+   new sheet.
+
+The report then contains only the images added, not the one on display. **Append chart and alarms** adds both as they are shown
+when saving. The collection stays after saving but is lost when the program ends; **Remove all** empties it. Language and unit
+stay as they were when adding.
 
 ### 10.5 Exporting as video or single images
 
@@ -620,6 +698,8 @@ or rename tools, you must export the DBC file again; the program points this out
 2. Rectangle over the component, **Alarm >** with **Max** and the permitted temperature.
 3. If the housing is shiny, apply a matte measuring patch while the device is switched off.
 4. Start **Raw data** and **Log**, then switch on the assembly.
+5. For permanent monitoring, switch on **Raw data with lead time** instead of recording all the time, see
+   [7.4](#74-raw-data-with-lead-time).
 
 ### Showing how something warms up when switched on
 
@@ -703,6 +783,8 @@ Overlays in the thermal image have dark boxes in both themes so that they are re
 | Ctrl+Z · Ctrl+Y | undo · redo |
 | Ctrl+O · F1 | open recording · help |
 | F11 | full screen on and off, Esc also leaves it |
+| Mouse wheel · + · − | enlarge the image and make it smaller |
+| 0 | show the whole image |
 
 The shortcuts are off while you type in an input field.
 
@@ -724,6 +806,8 @@ The shortcuts are off while you type in an input field.
 | No further tool possible | 16 are in use: delete one |
 | No alarm at a spot that is too cold | choose **Min** instead of Max for “Alarm <” |
 | Alarm comes with every short outlier | set **Alarm only after** to a few seconds, see [7.1](#71-setting-a-limit) |
+| Alarm on fast change does not come | if **measuring …** is shown all the time, choose a higher limit, see [7.3](#73-alarm-on-fast-change) |
+| Part of the image is missing | it is enlarged: key **0** or **🔍 … ✕** in the image |
 | Alarm sound is annoying | **Measure → Alarms → Mute**, or untick **Sound** |
 | Recording ends on its own | read the red bar: drive full or removed |
 | “The images have different sizes” | rotate both recordings the same way |
@@ -775,13 +859,14 @@ The file names are German in both languages.
 | `verlauf_export_….csv` | CSV export of the chart |
 | `temperaturen_….csv`, `rohbild_….tcraw` | single image from the analysis |
 | `alarm_….png`, `alarme_….csv` | alarm photos and alarm log |
+| `alarm_….tcraw`, `….tcraw.txt` | raw data of an alarm with lead time |
 | `bericht_….html`, `vergleich_…` | report and comparison |
 | `aufnahme_….avi`, `bilder_…` | exported recording |
 
 **`.tcraw`** – header: `TCRAW001`, width and height (u32 each, little-endian), 8 bytes reserved. Then for each frame the time in ms
 (f64) and the raw values (u16, kelvin × 64).
 
-**`.tcraw.txt`** – readable text: start time, emissivity values and measurement tools.
+**`.tcraw.txt`** – readable text: start time, emissivity values and measurement tools, for alarm recordings also the alarms.
 
 **Temperature table `.csv`** – one row per image row, values in °C after all corrections.
 

@@ -18,12 +18,15 @@ const KEYS: &[(&str, &str)] = &[
     (txt("Esc"), txt("zurück zum Auswählen")),
     (txt("Strg+Z · Strg+Y"), txt("rückgängig · wiederherstellen")),
     (txt("Strg+O"), txt("Aufnahme öffnen")),
+    (txt("Mausrad · + · −"), txt("Bild vergrößern und verkleinern")),
+    ("0", txt("ganzes Bild zeigen")),
     ("F11", txt("Vollbild an/aus, auch mit Esc beenden")),
     ("F1", txt("diese Hilfe")),
 ];
 
 const TOPICS: &[(&str, &str)] = &[
     (txt("Messen"), txt("Links ein Werkzeug wählen und ins Bild klicken oder ziehen. Rechts stehen die Werte. Ein angeklicktes Werkzeug lässt sich verschieben und an den weißen Griffen in der Größe ändern, ein Rechtsklick löscht es.")),
+    (txt("Bild vergrößern"), txt("Das Mausrad vergrößert das Bild an der Mausposition. Zum Verschieben neben den Werkzeugen oder mit der mittleren Maustaste ziehen. Alle Werkzeuge treffen auch dann genau; Fotos und Videos zeigen immer das ganze Bild.")),
     (txt("Differenz ΔT"), txt("Unter „Messwerte“ zwei Werkzeuge wählen: Das Programm zeigt den Unterschied ihrer Hauptwerte, auch im Verlauf (Skala rechts) und mit Alarmgrenzen.")),
     (txt("Emissionsgrad"), txt("Blanke Metalle strahlen wenig und erscheinen sonst viel zu kalt. Den Wert stellen Sie unter „Emission“ für das ganze Bild ein; für ein anderes Material im selben Bild unter „eigener Emissionsgrad“ am Werkzeug.")),
     (txt("Alarme"), txt("Am Werkzeug eine Grenze einschalten; bei Bereichen und Linien daneben wählen, ob Max, Mittel oder Min zählt. Unter „Alarme“ Ton, Foto und Protokoll wählen. Alarme laufen auch hinter einem Standbild weiter.")),
@@ -93,6 +96,15 @@ impl ThermoApp {
         }
         if hit(none, Key::P) {
             self.toggle_logger();
+        }
+        if hit(none, Key::Plus) || hit(none, Key::Equals) {
+            self.view.step(1.25);
+        }
+        if hit(none, Key::Minus) {
+            self.view.step(0.8);
+        }
+        if hit(none, Key::Num0) {
+            self.view.reset();
         }
         if hit(none, Key::M) {
             self.add_mark();

@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.8.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**76 Funktionen: 73 vorhanden, 3 teilweise, 0 offen.**
+**81 Funktionen: 77 vorhanden, 4 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -21,6 +21,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Automatischer und fester Temperaturbereich | Vorhanden | |
 | Farbbereich an der Farbskala ziehen | Vorhanden | nach 0.8.0; `scale.rs`, Doppelklick stellt auf automatisch |
 | Isotherme | Vorhanden | über, unter oder zwischen zwei Temperaturen |
+| Bild vergrößern und verschieben | Vorhanden | nach 0.8.0; `zoom.rs`, Mausrad bis 16-fach; nur die Ansicht, alle Werkzeuge treffen auch gedreht und gespiegelt |
 | Taupunkt anzeigen | Vorhanden | nach 0.8.0; Isotherme „Taupunkt“ mit Abstand, Wert im Reiter „Emission“; gegen Tabellenwerte geprüft |
 | Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
 | Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
@@ -54,9 +55,11 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Alarmgrenzen oben/unten je Werkzeug | Vorhanden | sichtbar im Bild und unter „Ereignisse“ |
 | Alarmgrenze auf Max, Mittel oder Min | Vorhanden | bei Bereichen und Linien, für jede Grenze getrennt; Vorgabe Max |
 | Alarm erst nach einer Wartezeit | Vorhanden | nach 0.8.0; je Grenze 0 bis 3600 s, Vorgabe 0 |
+| Alarm bei schneller Änderung | Teilweise | nach 0.8.0; `rate.rs`, 2 bis 1000 K/min, ab Werk aus; mit simuliertem Rauschen und simulierter Verschlusskorrektur getestet, mit echter Kamera noch nicht geprüft |
 | Alarmton | Teilweise | umgesetzt, abschaltbar und quittierbar; am Lautsprecher noch nicht geprüft |
 | Alarmprotokoll als Datei | Vorhanden | `alarm.rs`: eine Zeile je Alarm mit Dauer und Spitzenwert |
 | Foto bei Alarm | Vorhanden | höchstens alle 10 Sekunden eines |
+| Rohdaten bei Alarm mit Vorlauf | Vorhanden | nach 0.8.0; `event.rs`, bis 60 s vor dem Alarm, höchstens etwa 150 MB Arbeitsspeicher, ab Werk aus |
 
 ## Temperaturverlauf
 
@@ -100,11 +103,13 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Funktion | Status | Hinweis |
 |---|---|---|
 | Rohdaten, Fotos, Serien und Tabellen öffnen, auch per Ziehen | Vorhanden | |
+| Übersicht der Aufnahmen mit Vorschaubildern | Vorhanden | nach 0.8.0; `gallery.rs`, Knopf 🗂; liest im Hintergrund |
 | Emissionswerte nachträglich ändern | Vorhanden | |
 | Verlauf über die ganze Aufnahme | Vorhanden | bei langen Aufnahmen bis zu 5000–10 000 Stützstellen |
 | Bereichsanalyse und Histogramm | Vorhanden | alle Bereichsformen |
 | Zwei Aufnahmen vergleichen (Differenzbild) | Vorhanden | `compare.rs`; auch mit einem gemerkten Bild |
 | Messbericht | Vorhanden | `report.rs`: eine HTML-Datei, druckbar (auch als PDF) |
+| Messbericht mit mehreren Bildern | Vorhanden | nach 0.8.0; bis 40 Bilder mit Überschrift und Bemerkung, vorn eine Übersicht |
 | Aufnahme als Video oder Bilder ausgeben | Vorhanden | `export.rs`: jedes Bild, Uhrzeit der Aufnahme |
 
 ## Schnittstellen
@@ -129,10 +134,10 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 ## Ideen für später
 
-Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 12 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 7 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
 
-- Aufzeichnung bei Alarm mit Vorlauf (I-07)
-- Bild vergrößern (I-15)
-- Messbericht mit mehreren Bildern (I-12)
-- Übersicht der Aufnahmen (I-18)
-- Alarm bei schneller Änderung (I-10)
+- Viele Aufnahmen auf einmal auswerten (I-11)
+- Alten Verlauf ausdünnen statt löschen (I-21)
+- Große Serien ohne Speichergrenze öffnen (I-22)
+- Abgleich mit mehreren Messpunkten (I-14)
+- Messen unabhängig vom Zeichnen (I-20)

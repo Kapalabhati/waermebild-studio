@@ -306,7 +306,8 @@ impl RawWriter {
         self.push_at(t_ms, f)
     }
 
-    fn push_at(&mut self, t_ms: f64, f: &ThermalFrame) -> Result<bool, String> {
+    /// Like `push`, with the time of the picture given in ms since the first one.
+    pub fn push_at(&mut self, t_ms: f64, f: &ThermalFrame) -> Result<bool, String> {
         if self.every_ms > 0.0 {
             if t_ms < self.next_ms {
                 return Ok(true);
