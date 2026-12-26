@@ -375,6 +375,15 @@ fn sane_time(t: f64, index: u64) -> f64 {
 
 impl RawReader {
     pub fn open(path: &Path) -> Result<Self, String> {
+        let mut r = Self::open_quick(path)?;
+        if let Ok((t, _)) = r.read(r.frames - 1) {
+            r.duration_ms = t;
+        }
+        Ok(r)
+    }
+
+    /// Without the duration, which needs a look at the last picture.
+    fn open_quick(path: &Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let mut hdr = [0u8; RAW_HEADER as usize];
         file.read_exact(&mut hdr).map_err(|_| tr("Datei zu kurz").to_string())?;
@@ -393,11 +402,7 @@ impl RawReader {
             return Err(tr("keine Bilder in der Datei").into());
         }
         let cut_off = (len - RAW_HEADER) % fsz != 0;
-        let mut r = Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off };
-        if let Ok((t, _)) = r.read(frames - 1) {
-            r.duration_ms = t;
-        }
-        Ok(r)
+        Ok(Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off })
     }
 
     pub fn read(&mut self, index: usize) -> Result<(f64, ThermalFrame), String> {
@@ -439,11 +444,96 @@ impl RawReader {
 
 // ---------------------------------------------------------------- opening files for analysis
 
-/// Frames to look at again: one streamed recording, or pictures loaded into memory
-/// (single photos, interval series, CSV tables).
+/// Frames to look at again: one streamed recording, pictures loaded into memory
+/// (single photos, interval series, CSV tables), or a large series read bit by bit.
 pub enum FrameStore {
     File(RawReader),
     Memory { frames: Vec<(f64, ThermalFrame)>, names: Vec<String> },
+    /// a series too large for the memory
+    Series(FileSeries),
+}
+
+/// One file of a series.
+struct Part {
+    path: PathBuf,
+    /// number of its first picture in the series, and how many it has
+    first: usize,
+    frames: usize,
+    /// time of its beginning in the series
+    base_ms: f64,
+    duration_ms: f64,
+}
+
+/// Files shown one after the other; pictures are read when they are needed.
+pub struct FileSeries {
+    parts: Vec<Part>,
+    size: (usize, usize),
+    /// the file read last stays open
+    open: Option<(usize, RawReader)>,
+}
+
+impl FileSeries {
+    fn frames(&self) -> usize {
+        self.parts.last().map_or(0, |p| p.first + p.frames)
+    }
+
+    /// The file of picture `index`, and its number there.
+    fn locate(&self, index: usize) -> (usize, usize) {
+        let k = self.parts.partition_point(|p| p.first <= index) - 1;
+        (k, index - self.parts[k].first)
+    }
+
+    fn reader(&mut self, k: usize) -> Result<&mut RawReader, String> {
+        if self.open.as_ref().is_none_or(|o| o.0 != k) {
+            let p = &self.parts[k];
+            let r = RawReader::open_quick(&p.path)?;
+            if (r.w, r.h) != self.size || r.frames < p.frames {
+                return Err(trf!("{file} wurde inzwischen geändert", file = p.path.file_name().unwrap_or_default().to_string_lossy()));
+            }
+            self.open = Some((k, r));
+        }
+        Ok(&mut self.open.as_mut().unwrap().1)
+    }
+
+    fn read(&mut self, index: usize) -> Result<(f64, ThermalFrame), String> {
+        let (k, i) = self.locate(index.min(self.frames() - 1));
+        let (t, f) = self.reader(k)?.read(i)?;
+        Ok((self.parts[k].base_ms + t, f))
+    }
+
+    fn index_at(&mut self, t_ms: f64) -> usize {
+        let k = self.parts.partition_point(|p| p.base_ms <= t_ms).saturating_sub(1);
+        let (first, base, last) = (self.parts[k].first, self.parts[k].base_ms, self.parts[k].frames - 1);
+        if t_ms - base >= self.parts[k].duration_ms {
+            return first + last;
+        }
+        let Ok(r) = self.reader(k) else { return first };
+        let i = r.index_at(t_ms - base).min(last);
+        // the first picture of a file can come some time after its beginning
+        if i == 0 && first > 0 && r.time_of(0) > t_ms - base {
+            first - 1
+        } else {
+            first + i
+        }
+    }
+
+    fn name_of(&self, index: usize) -> String {
+        if index >= self.frames() {
+            return String::new();
+        }
+        let (k, i) = self.locate(index);
+        part_name(&self.parts[k].path, self.parts[k].frames, i)
+    }
+}
+
+/// Name of a picture of a series, with its number if the file has several.
+fn part_name(path: &Path, frames: usize, i: usize) -> String {
+    let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    if frames > 1 {
+        format!("{name} [{}]", i + 1)
+    } else {
+        name
+    }
 }
 
 impl FrameStore {
@@ -451,6 +541,7 @@ impl FrameStore {
         match self {
             FrameStore::File(r) => r.frames,
             FrameStore::Memory { frames, .. } => frames.len(),
+            FrameStore::Series(s) => s.frames(),
         }
     }
 
@@ -458,6 +549,7 @@ impl FrameStore {
         match self {
             FrameStore::File(r) => r.duration_ms,
             FrameStore::Memory { frames, .. } => frames.last().map(|f| f.0).unwrap_or(0.0),
+            FrameStore::Series(s) => s.parts.last().map_or(0.0, |p| p.base_ms + p.duration_ms),
         }
     }
 
@@ -467,6 +559,7 @@ impl FrameStore {
             FrameStore::Memory { frames, .. } => {
                 frames.get(index.min(frames.len().saturating_sub(1))).cloned().ok_or_else(|| tr("leer").to_string())
             }
+            FrameStore::Series(s) => s.read(index),
         }
     }
 
@@ -474,14 +567,16 @@ impl FrameStore {
         match self {
             FrameStore::File(r) => r.index_at(t_ms),
             FrameStore::Memory { frames, .. } => frames.partition_point(|f| f.0 <= t_ms).saturating_sub(1),
+            FrameStore::Series(s) => s.index_at(t_ms),
         }
     }
 
     /// File name of a picture of a series (empty for a single recording).
-    pub fn name_of(&self, index: usize) -> &str {
+    pub fn name_of(&self, index: usize) -> String {
         match self {
-            FrameStore::File(_) => "",
-            FrameStore::Memory { names, .. } => names.get(index).map(|s| s.as_str()).unwrap_or(""),
+            FrameStore::File(_) => String::new(),
+            FrameStore::Memory { names, .. } => names.get(index).cloned().unwrap_or_default(),
+            FrameStore::Series(s) => s.name_of(index),
         }
     }
 }
@@ -555,29 +650,27 @@ pub fn temps_to_raw(temps: &[f32], table: &[f32]) -> Vec<u16> {
         .collect()
 }
 
-/// Loads every frame of every given .tcraw file into memory, ordered by file name.
+/// Opens every given .tcraw file as one series, ordered by file name.
 /// Times come from the stored frame times, or from the file dates for single photos.
 /// Damaged files and files of another picture size are left out; the second value says which.
 pub fn load_raw_series(paths: &[PathBuf]) -> Result<(FrameStore, Vec<String>), String> {
     load_series_limited(paths, MAX_SERIES_BYTES)
 }
 
-/// A series is held in memory; long recordings have to be opened one at a time.
+/// A series up to this size is held in memory, a larger one is read when it is needed.
 const MAX_SERIES_BYTES: u64 = 2_000_000_000;
 
 fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore, Vec<String>), String> {
     let mut paths = paths.to_vec();
     paths.sort();
-    let mut frames = Vec::new();
-    let mut names = Vec::new();
+    let mut parts: Vec<Part> = Vec::new();
     let mut first_mtime: Option<std::time::SystemTime> = None;
-    let mut last_t = 0.0f64;
     let mut size: Option<(usize, usize)> = None;
     let mut skipped = Vec::new();
     let mut bytes = 0u64;
     for p in &paths {
         let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let mut r = match RawReader::open(p) {
+        let r = match RawReader::open(p) {
             Ok(r) => r,
             Err(e) => {
                 skipped.push(trf!("{name} übersprungen: {e}", name = name, e = e));
@@ -590,9 +683,6 @@ fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore,
         }
         size = Some((r.w, r.h));
         bytes += (r.w * r.h * 2 * r.frames) as u64;
-        if bytes > max_bytes {
-            return Err(tr("Serie zu groß für den Arbeitsspeicher – lange Aufnahmen bitte einzeln öffnen").into());
-        }
         let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let base_ms = match (mtime, first_mtime) {
             (Some(m), Some(f)) => m.duration_since(f).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
@@ -602,15 +692,26 @@ fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore,
             }
             _ => 0.0,
         };
-        let base_ms = base_ms.max(if frames.is_empty() { 0.0 } else { last_t + 1.0 });
-        for i in 0..r.frames {
-            let Ok((t, f)) = r.read(i) else {
-                skipped.push(trf!("{name}: ab Bild {n} nicht lesbar", name = name, n = i + 1));
+        let (first, after) = parts.last().map_or((0, 0.0), |p| (p.first + p.frames, p.base_ms + p.duration_ms + 1.0));
+        parts.push(Part { path: p.clone(), first, frames: r.frames, base_ms: base_ms.max(after), duration_ms: r.duration_ms });
+    }
+    let Some(size) = size else {
+        return Err(skipped.into_iter().next().unwrap_or_else(|| tr("keine Bilder gefunden").into()));
+    };
+    if bytes > max_bytes {
+        return Ok((FrameStore::Series(FileSeries { parts, size, open: None }), skipped));
+    }
+    let mut frames = Vec::new();
+    let mut names = Vec::new();
+    for p in &parts {
+        let mut r = RawReader::open_quick(&p.path);
+        for i in 0..p.frames {
+            let Ok((t, f)) = r.as_mut().map_err(|e| e.clone()).and_then(|r| r.read(i)) else {
+                skipped.push(trf!("{name}: ab Bild {n} nicht lesbar", name = part_name(&p.path, 1, 0), n = i + 1));
                 break;
             };
-            last_t = base_ms + t;
-            frames.push((last_t, f));
-            names.push(if r.frames > 1 { format!("{name} [{}]", i + 1) } else { name.clone() });
+            frames.push((p.base_ms + t, f));
+            names.push(part_name(&p.path, p.frames, i));
         }
     }
     if frames.is_empty() {
@@ -1149,7 +1250,100 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].starts_with("2.tcraw"));
         assert!(load_raw_series(&paths[1..2]).is_err());
-        assert!(load_series_limited(&paths, 40).err().unwrap().contains("zu groß"));
+    }
+
+    /// A series read bit by bit shows the same pictures, times and names as one in memory.
+    #[test]
+    fn large_series_is_the_same_as_in_memory() {
+        let dir = test_dir("series_gross");
+        let paths: Vec<PathBuf> = (0..5).map(|n| dir.join(format!("{n}.tcraw"))).collect();
+        for (n, count) in [3usize, 1, 7, 1, 2].into_iter().enumerate() {
+            let mut w = RawWriter::create(paths[n].clone(), 4, 3).unwrap();
+            for i in 0..count {
+                w.push_at(i as f64 * 40.0 + if n == 2 { 5.0 } else { 0.0 }, &frame(18000 + (n * 100 + i) as u16)).unwrap();
+            }
+            w.finish().unwrap();
+            // the third file is older than the second: goes on right after it
+            let secs = [0, 10, 5, 20, 20][n];
+            let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs);
+            File::options().write(true).open(&paths[n]).unwrap().set_modified(t).unwrap();
+        }
+        std::fs::write(&paths[3], b"kaputt").unwrap();
+        let (mut a, na) = load_raw_series(&paths).unwrap();
+        let (mut b, nb) = load_series_limited(&paths, 40).unwrap();
+        assert!(matches!(a, FrameStore::Memory { .. }) && matches!(b, FrameStore::Series(_)));
+        assert_eq!((a.frames(), a.duration_ms(), &na), (13, b.duration_ms(), &nb));
+        assert_eq!(b.frames(), 13);
+        let mut times = Vec::new();
+        // forwards, backwards and beyond the end
+        for i in (0..15).chain((0..13).rev()) {
+            let ((ta, fa), (tb, fb)) = (a.read(i).unwrap(), b.read(i).unwrap());
+            assert_eq!((ta, fa.raw, a.name_of(i)), (tb, fb.raw, b.name_of(i)), "Bild {i}");
+            times.push(ta);
+        }
+        for t in times.iter().flat_map(|t| [t - 0.5, *t, t + 0.5, t + 39.0]).chain([-1.0, 1e9]) {
+            assert_eq!(a.index_at(t), b.index_at(t), "Zeit {t}");
+        }
+        // a file that vanishes or shrinks meanwhile is an error, not a crash
+        b.read(0).unwrap();
+        std::fs::remove_file(&paths[4]).unwrap();
+        assert!(b.read(12).is_err());
+        write_raw(&dir.join("kurz.tcraw"), 1);
+        std::fs::copy(dir.join("kurz.tcraw"), &paths[2]).unwrap();
+        assert!(b.read(6).err().unwrap().contains("geändert"));
+        assert!(b.index_at(1e4 + 100.0) < 13);
+        b.read(1).unwrap();
+    }
+
+    /// Makes a file take up space only where something is written.
+    #[cfg(windows)]
+    fn make_sparse(f: &File) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeviceIoControl(h: *mut std::ffi::c_void, code: u32, i: *const u8, il: u32, o: *mut u8, ol: u32, got: *mut u32, ov: *mut u8) -> i32;
+        }
+        const FSCTL_SET_SPARSE: u32 = 0x900C4;
+        let mut got = 0;
+        unsafe { DeviceIoControl(f.as_raw_handle() as _, FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut()) != 0 }
+    }
+
+    /// Files of 3 GB, one picture and 9 GB: far more than is ever held in memory.
+    #[cfg(windows)]
+    #[test]
+    fn series_beyond_the_memory_limit() {
+        let dir = test_dir("series_riesig");
+        const SIDE: usize = 4096;
+        let one = 8 + (SIDE * SIDE * 2) as u64;
+        let mut paths = Vec::new();
+        for (n, count) in [90u64, 1, 270].into_iter().enumerate() {
+            let p = dir.join(format!("{n}.tcraw"));
+            let mut f = File::create(&p).unwrap();
+            if !make_sparse(&f) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return; // the drive cannot do it, and nobody wants 12 GB of zeros
+            }
+            f.write_all(RAW_MAGIC).unwrap();
+            f.write_all(&[(SIDE as u32).to_le_bytes(), (SIDE as u32).to_le_bytes(), [0; 4], [0; 4]].concat()).unwrap();
+            f.set_len(RAW_HEADER + count * one).unwrap();
+            for i in 0..count {
+                f.seek(SeekFrom::Start(RAW_HEADER + i * one)).unwrap();
+                f.write_all(&(i as f64 * 100.0).to_le_bytes()).unwrap();
+                f.write_all(&(n as u16 * 1000 + i as u16).to_le_bytes()).unwrap();
+            }
+            paths.push(p);
+        }
+        let (mut s, skipped) = load_raw_series(&paths).unwrap();
+        assert!(matches!(s, FrameStore::Series(_)) && skipped.is_empty());
+        assert_eq!(s.frames(), 361);
+        for (i, want) in [(0, 0), (89, 89), (90, 1000), (91, 2000), (360, 2269), (45, 45)] {
+            let (t, f) = s.read(i).unwrap();
+            assert_eq!(f.raw[0], want);
+            assert_eq!(s.index_at(t), i);
+        }
+        assert_eq!(s.name_of(360), "2.tcraw [270]");
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

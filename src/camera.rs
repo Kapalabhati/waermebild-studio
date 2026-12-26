@@ -37,7 +37,8 @@ pub enum CamMsg {
     Opened(String),
     /// The camera asked for with `Reopen` is not there (yet).
     StillMissing,
-    Frame(ThermalFrame),
+    /// a picture and when it arrived, however long the window takes to look at it
+    Frame(ThermalFrame, Instant),
     Closed,
     Error(String),
 }
@@ -335,7 +336,7 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
             match c.grab() {
                 Ok(f) => {
                     errors = 0;
-                    if tx.send(CamMsg::Frame(f)).is_err() {
+                    if tx.send(CamMsg::Frame(f, Instant::now())).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -362,7 +363,7 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
 
 /// Demo source: renders the demo scene at 25 frames per second on its own thread.
 pub struct DemoSource {
-    pub rx: Receiver<ThermalFrame>,
+    pub rx: Receiver<(ThermalFrame, Instant)>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -379,7 +380,7 @@ impl DemoSource {
                 let t0 = Instant::now();
                 while !stop2.load(Ordering::Relaxed) {
                     let f = scene.frame(t0.elapsed().as_secs_f64() + 90.0);
-                    if tx.send(f).is_err() {
+                    if tx.send((f, Instant::now())).is_err() {
                         break;
                     }
                     ctx.request_repaint();

@@ -114,6 +114,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The table says which rows are thinned out, before the column of the marks.
+    #[test]
+    fn exported_table_names_what_is_thinned_out() {
+        let (mut app, dir) = measuring_app("verdichtet");
+        app.history.clear();
+        let n = crate::chart::MAX_SAMPLES + 1;
+        for i in 0..n {
+            app.history.push(i as f64, &[(KEY_MAX, if i == 4321 { 99.0 } else { 50.0 })]);
+        }
+        app.history.mark(4000.2, "Start");
+        app.export_history();
+        let t = exported(&dir);
+        assert!(t[0].ends_with(";Verdichtet auf [s];Marke"), "{}", t[0]);
+        let (end, step) = app.history.thinned.unwrap();
+        assert_eq!(t.len(), app.history.times.len() + 1);
+        for (i, l) in t.iter().enumerate().skip(1) {
+            let c: Vec<&str> = l.split(';').collect();
+            let ms: f64 = c[1].parse().unwrap();
+            let want = if ms < end * 1000.0 { format!("{step:.2}").replace('.', ",") } else { "0,00".into() };
+            assert_eq!(c[c.len() - 2], want, "Zeile {i}");
+        }
+        assert_eq!(t.iter().filter(|l| l.contains(";99,00;")).count(), 1, "die Spitze steht darin");
+        assert_eq!(t.iter().filter(|l| l.ends_with(";Start")).count(), 1);
+        assert!(app.events.iter().any(|e| e.contains("verdichtet")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn setting_naming_and_keeping_marks() {
         let (mut app, dir) = measuring_app("marken_setzen");

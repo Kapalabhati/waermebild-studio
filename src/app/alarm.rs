@@ -240,7 +240,7 @@ impl ThermoApp {
             Source::Playback(pb) => pb.name.to_string(),
             Source::None => String::new(),
         };
-        let time = self.picture_time();
+        let time = if live { clock_at(now) } else { self.picture_time() };
         let pending = std::mem::take(&mut self.alarms.pending);
         for (t, over) in self.tools.iter().flat_map(|t| [(t, true), (t, false)]) {
             let Some((limit, value)) = violations(t)[!over as usize] else { continue };
@@ -375,7 +375,7 @@ impl ThermoApp {
     pub(super) fn alarm_clock(&self) -> Instant {
         match &self.source {
             Source::Playback(pb) => self.t0 + Duration::from_secs_f64(pb.pos_ms.max(0.0) / 1000.0),
-            _ => Instant::now(),
+            _ => self.measured_at(),
         }
     }
 

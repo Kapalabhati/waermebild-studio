@@ -490,6 +490,13 @@ click on a name above the curves shows or hides it.
 
 Differences have their own scale on the right.
 
+**Long measurements** (*new after version 0.8.0*): the chart keeps its beginning. The last 200,000 values of each curve, a good
+11 hours at an interval of 0.2 s, stay as they were measured. Once it is twice as long, the older ones are condensed: of every
+time section the lowest and the highest value remain, accurate to that section. So peaks are not lost, but what lay in between
+is. At an interval of 0.2 s, a section is 4 s after two days and 32 s after two weeks. When the pointer is on a condensed value,
+this is stated. In the **CSV export**, the column “Verdichtet auf [s]” (condensed to) then gives the length of the section for
+every row, 0 means unchanged. If you need every value, start the **Log**.
+
 ![Chart with four marks and the field for the text](images/marken.jpg)
 
 **Marks** (*new after version 0.8.0*) record when something happened, for example “heating on”. **📌** or **M** sets a mark at
@@ -500,7 +507,7 @@ contain them: when the chart is gone, so are the marks.
 
 **Export or log?** The **CSV export** saves what has already been measured. The **Log** (at the top or key P) writes to a file
 continuously from now on and is suited to long measurements. **Capture → Temperature log** sets the interval, the default is
-1 s. Columns, unit and number format in the log stay as they were at the start. Tools added later only appear in the next log.
+1 s; it is never condensed. Columns, unit and number format in the log stay as they were at the start. Tools added later only appear in the next log.
 
 ---
 
@@ -587,7 +594,11 @@ values, palette and tools can be changed; temperatures and chart are recalculate
 **Back to the live image:** **Disconnect**, choose the camera under **Source** and **Connect**.
 
 Damaged files are read as far as possible. An incomplete last frame is left out; unreadable files of a series are skipped and
-named under **Events**. Series are kept in memory (up to 2 GB); open long recordings one at a time.
+named under **Events**.
+
+**Large series** (*new after version 0.8.0*): up to 2 GB, a series is kept in memory. Larger ones can be opened just the same;
+their frames are only read when they are shown. The files must therefore not be moved or deleted while the series is open. With
+thousands of photos, the chart takes a few seconds after every change to tools or emissivity values.
 
 ### 10.2 Area analysis
 
@@ -640,6 +651,25 @@ stay as they were when adding.
 
 With a recording open, the **Capture** tab contains the section **Export the opened recording**. Every frame or every nth frame is
 exported with the current colors, tools and emissivity values. The time in the image is that of the recording.
+
+### 10.6 Evaluating many recordings at once
+
+*New after version 0.8.0.* **Capture → 📊 Evaluate many recordings …** measures all raw data in a folder with the same
+measurement tools and shows one row per recording.
+
+![Table with one row per recording, two files are not readable](images/mehrfach.jpg)
+
+1. Choose the **Folder**; the default is the save location. **with subfolders** also takes interval series, every photo becomes a row.
+2. **Measurement tools**: the current ones or a [measurement template](#63-measurement-templates), each with its emissivity
+   values. **Use the emission values of each recording** takes the values from the companion files instead, where there are any.
+3. **Evaluate**. Every frame is read; one hour of raw data usually takes less than a minute. You can close the window and go on
+   working. **Cancel** keeps what is finished.
+4. **Save as CSV** writes `auswertung_….csv` to the save location, in the unit selected.
+
+**Max** and **Min** are the highest and lowest value of all frames, **Avg** is the average over all frames. **Limit exceeded** names
+tools whose alarm limit was exceeded in at least one frame; the waiting time and the alarm on fast change do not count here.
+Damaged files do not hold anything up: the reason is given in their row. If only the end of a recording is missing, the rest is
+evaluated and this is noted. Clicking a name opens the recording.
 
 ---
 
@@ -809,6 +839,7 @@ The shortcuts are off while you type in an input field.
 | Alarm on fast change does not come | if **measuring …** is shown all the time, choose a higher limit, see [7.3](#73-alarm-on-fast-change) |
 | Part of the image is missing | it is enlarged: key **0** or **🔍 … ✕** in the image |
 | Alarm sound is annoying | **Measure → Alarms → Mute**, or untick **Sound** |
+| A series says “has been changed meanwhile” or can no longer be read | files were moved, deleted or overwritten: open it again |
 | Recording ends on its own | read the red bar: drive full or removed |
 | “The images have different sizes” | rotate both recordings the same way |
 | Stream cannot be reached | Firewall question confirmed? Both devices on the same network? **on the network** selected? Port free? |
@@ -836,6 +867,10 @@ No, it only colors temperatures. A reflection can be colored, too.
 **Does the measurement continue while I look at a frozen image?**
 Yes, only the display stands still.
 
+**Are measurements lost when the PC is busy?**
+No (*new after version 0.8.0*). Frames that arrive in the meantime are caught up on and measured with their own time: for
+alarms, chart, log and raw data. Only videos then leave out frames, and so does the file with the measurements of the video.
+
 **Does the program transfer data to the internet?**
 No. There is no telemetry and no update check. Only stream and CAN pass values on, and both must be started by hand.
 
@@ -862,6 +897,7 @@ The file names are German in both languages.
 | `alarm_….tcraw`, `….tcraw.txt` | raw data of an alarm with lead time |
 | `bericht_….html`, `vergleich_…` | report and comparison |
 | `aufnahme_….avi`, `bilder_…` | exported recording |
+| `auswertung_….csv` | table over many recordings |
 
 **`.tcraw`** – header: `TCRAW001`, width and height (u32 each, little-endian), 8 bytes reserved. Then for each frame the time in ms
 (f64) and the raw values (u16, kelvin × 64).
@@ -871,7 +907,7 @@ The file names are German in both languages.
 **Temperature table `.csv`** – one row per image row, values in °C after all corrections.
 
 **Chart/log `.csv`** – date/time to the millisecond, elapsed milliseconds, one column per measured value. The CSV export
-adds “Marke” (mark) if marks are set.
+adds “Verdichtet auf [s]” (condensed to) if older values are condensed, and “Marke” (mark) if marks are set.
 
 **Building it yourself:** see the [README](../README.md#selbst-bauen) (in German).
 

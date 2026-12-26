@@ -134,7 +134,7 @@ impl ThermoApp {
         self.data_dir.as_ref().map(|d| d.join(TEMPLATE_DIR))
     }
 
-    fn list_templates(&mut self) {
+    pub(super) fn list_templates(&mut self) {
         let mut v: Vec<String> = self
             .template_dir()
             .and_then(|d| std::fs::read_dir(d).ok())
@@ -165,9 +165,12 @@ impl ThermoApp {
         true
     }
 
+    pub(super) fn template_values(&self, name: &str) -> Option<Values> {
+        self.template_dir().and_then(|d| read_values(&d.join(format!("{name}.txt"))))
+    }
+
     pub(super) fn load_template(&mut self, name: &str) {
-        let values = self.template_dir().and_then(|d| read_values(&d.join(format!("{name}.txt"))));
-        match values {
+        match self.template_values(name) {
             Some(v) => self.use_values(v, &trf!("Vorlage „{name}“ geladen", name = name)),
             None => self.alert(trf!("Die Vorlage „{name}“ ist nicht lesbar", name = name)),
         }

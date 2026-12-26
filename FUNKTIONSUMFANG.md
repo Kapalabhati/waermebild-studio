@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.8.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**81 Funktionen: 77 vorhanden, 4 teilweise, 0 offen.**
+**85 Funktionen: 81 vorhanden, 4 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -23,6 +23,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Isotherme | Vorhanden | über, unter oder zwischen zwei Temperaturen |
 | Bild vergrößern und verschieben | Vorhanden | nach 0.8.0; `zoom.rs`, Mausrad bis 16-fach; nur die Ansicht, alle Werkzeuge treffen auch gedreht und gespiegelt |
 | Taupunkt anzeigen | Vorhanden | nach 0.8.0; Isotherme „Taupunkt“ mit Abstand, Wert im Reiter „Emission“; gegen Tabellenwerte geprüft |
+| Jedes Bild messen, auch wenn das Fenster nicht nachkommt | Vorhanden | nach 0.8.0; Alarme, Verlauf, Protokoll und Rohdaten mit der Zeit des Bildes; mit künstlich gebremstem Fenster geprüft; Videos zeichnen nur das jeweils neueste Bild |
 | Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
 | Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
 | Einheiten °C, °F, K | Vorhanden | auch bei Alarmgrenzen, Isotherme und Emissionswerten; die Fernsteuerungs-Seite nimmt Grenzen in °C an |
@@ -65,7 +66,8 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 | Funktion | Status | Hinweis |
 |---|---|---|
-| Kurven mehrerer Messwerkzeuge gleichzeitig | Vorhanden | bis 400 000 Werte je Kurve |
+| Kurven mehrerer Messwerkzeuge gleichzeitig | Vorhanden | höchstens 400 000 Werte je Kurve |
+| Lange Verläufe verdichten statt kürzen | Vorhanden | nach 0.8.0; die letzten 200 000 Werte bleiben unverändert, davor bleiben je Zeitabschnitt der kleinste und der größte; Marken und Lücken bleiben |
 | Eigene Skala für Differenzen | Vorhanden | rechts am Verlauf, auch im Messbericht |
 | Zeitfenster, Anhalten, Ablesen mit der Maus | Vorhanden | |
 | Marken mit Text im Verlauf | Vorhanden | nach 0.8.0; `marks.rs`, Knopf 📌 oder Taste M; auch im CSV-Export und Messbericht |
@@ -104,6 +106,8 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 |---|---|---|
 | Rohdaten, Fotos, Serien und Tabellen öffnen, auch per Ziehen | Vorhanden | |
 | Übersicht der Aufnahmen mit Vorschaubildern | Vorhanden | nach 0.8.0; `gallery.rs`, Knopf 🗂; liest im Hintergrund |
+| Viele Aufnahmen auf einmal auswerten | Vorhanden | nach 0.8.0; `batch.rs`, eine Zeile je Aufnahme, Export als CSV; liest im Hintergrund, abbrechbar |
+| Große Serien öffnen | Vorhanden | nach 0.8.0; über 2 GB werden die Bilder erst beim Anzeigen gelesen |
 | Emissionswerte nachträglich ändern | Vorhanden | |
 | Verlauf über die ganze Aufnahme | Vorhanden | bei langen Aufnahmen bis zu 5000–10 000 Stützstellen |
 | Bereichsanalyse und Histogramm | Vorhanden | alle Bereichsformen |
@@ -134,10 +138,9 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 ## Ideen für später
 
-Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 7 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 4 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md):
 
-- Viele Aufnahmen auf einmal auswerten (I-11)
-- Alten Verlauf ausdünnen statt löschen (I-21)
-- Große Serien ohne Speichergrenze öffnen (I-22)
 - Abgleich mit mehreren Messpunkten (I-14)
-- Messen unabhängig vom Zeichnen (I-20)
+- Messwerte an eine Hausautomation senden (I-13)
+- Videobilder in einem eigenen Faden zeichnen (I-23)
+- Rohdaten verlustfrei verkleinern (I-19)

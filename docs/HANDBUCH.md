@@ -492,6 +492,13 @@ Namen über den Kurven blendet ihn ein oder aus.
 
 Differenzen haben eine eigene Skala am rechten Rand.
 
+**Lange Messungen** (*neu nach Version 0.8.0*): Der Verlauf behält seinen Anfang. Die letzten 200 000 Werte je Kurve, bei 0,2 s
+Abstand gut 11 Stunden, bleiben, wie sie gemessen wurden. Ist er doppelt so lang, werden die älteren verdichtet: Von jedem
+Zeitabschnitt bleiben der kleinste und der größte Wert, auf den Abschnitt genau. Spitzen gehen also nicht verloren, was
+dazwischen lag schon. Bei 0,2 s Abstand sind es nach zwei Tagen 4 s je Abschnitt, nach zwei Wochen 32 s. Zeigt die Maus auf einen
+verdichteten Wert, steht es dabei. Im **CSV-Export** nennt dann die Spalte „Verdichtet auf [s]“ für jede Zeile die Länge des
+Abschnitts, 0 heißt unverändert. Wer jeden Wert braucht, startet das **Protokoll**.
+
 ![Verlauf mit vier Marken und dem Feld für den Text](images/marken.jpg)
 
 **Marken** (*neu nach Version 0.8.0*) halten fest, wann etwas geschah, zum Beispiel „Heizung ein“. **📌** oder **M** setzt eine
@@ -502,7 +509,7 @@ in der Zeichnung und einer Tabelle. Protokoll und Rohdaten enthalten sie nicht: 
 
 **Export oder Protokoll?** Der **CSV-Export** speichert, was schon gemessen ist. Das **Protokoll** (oben oder Taste P) schreibt
 ab jetzt laufend in eine Datei und eignet sich für lange Messungen. Den Abstand stellt **Aufnahme → Temperatur-Protokoll**
-ein, Vorgabe 1 s. Spalten, Einheit und Zahlenformat bleiben im Protokoll wie beim Start. Später hinzugefügte Werkzeuge stehen
+ein, Vorgabe 1 s; es wird nie verdichtet. Spalten, Einheit und Zahlenformat bleiben im Protokoll wie beim Start. Später hinzugefügte Werkzeuge stehen
 erst im nächsten Protokoll.
 
 ---
@@ -590,8 +597,11 @@ Stelle. Emissionswerte, Palette und Werkzeuge lassen sich ändern; Temperaturen 
 **Zurück zum Live-Bild:** **Trennen**, die Kamera unter **Quelle** wählen und **Verbinden**.
 
 Beschädigte Dateien werden so weit wie möglich gelesen. Ein halbes letztes Bild wird weggelassen, unlesbare Dateien einer Serie
-werden übersprungen und unter **Ereignisse** genannt. Serien liegen im Arbeitsspeicher (bis 2 GB); lange Aufnahmen
-einzeln öffnen.
+werden übersprungen und unter **Ereignisse** genannt.
+
+**Große Serien** (*neu nach Version 0.8.0*): Bis 2 GB liegt eine Serie im Arbeitsspeicher. Größere lassen sich ebenso öffnen;
+ihre Bilder werden erst beim Anzeigen gelesen. Die Dateien dürfen deshalb nicht verschoben oder gelöscht werden, solange die
+Serie offen ist. Der Verlauf braucht bei Tausenden Fotos nach jeder Änderung an Werkzeugen oder Emissionswerten einige Sekunden.
 
 ### 10.2 Bereichsanalyse
 
@@ -646,6 +656,25 @@ verloren; **Alle entfernen** leert sie. Sprache und Einheit gelten wie beim Aufn
 
 Bei geöffneter Aufnahme steht im Reiter **Aufnahme** der Abschnitt **Geöffnete Aufnahme ausgeben**. Jedes oder jedes n-te Bild
 wird mit den jetzigen Farben, Werkzeugen und Emissionswerten ausgegeben. Die Uhrzeit im Bild ist die der Aufnahme.
+
+### 10.6 Viele Aufnahmen auf einmal auswerten
+
+*Neu nach Version 0.8.0.* **Aufnahme → 📊 Viele Aufnahmen auswerten …** misst alle Rohdaten eines Ordners mit denselben
+Messwerkzeugen und zeigt je Aufnahme eine Zeile.
+
+![Tabelle mit einer Zeile je Aufnahme, zwei Dateien sind nicht lesbar](images/mehrfach.jpg)
+
+1. **Ordner** wählen; vorgegeben ist der Speicherort. **mit Unterordnern** nimmt auch Intervall-Serien, jedes Foto wird eine Zeile.
+2. **Messwerkzeuge**: die jetzigen oder eine [Messvorlage](#63-messvorlagen), jeweils mit ihren Emissionswerten. **Emissionswerte
+   jeder Aufnahme verwenden** nimmt stattdessen die Werte aus den Begleitdateien, wo es welche gibt.
+3. **Auswerten**. Jedes Bild wird gelesen, eine Stunde Rohdaten braucht meist unter einer Minute. Man kann das Fenster schließen
+   und weiterarbeiten. **Abbrechen** behält, was fertig ist.
+4. **Als CSV speichern** schreibt `auswertung_….csv` in den Speicherort, in der eingestellten Einheit.
+
+**Max** und **Min** sind der höchste und der niedrigste Wert aller Bilder, **Mittel** der Durchschnitt über alle Bilder. **Grenze
+überschritten** nennt Werkzeuge, deren Alarmgrenze in mindestens einem Bild überschritten war; die Wartezeit und der Alarm bei
+schneller Änderung zählen hier nicht. Beschädigte Dateien halten nichts auf: In ihrer Zeile steht der Grund. Fehlt nur das Ende
+einer Aufnahme, wird der Rest ausgewertet und das vermerkt. Ein Klick auf einen Namen öffnet die Aufnahme.
 
 ---
 
@@ -817,6 +846,7 @@ Beim Tippen in einem Eingabefeld sind die Kürzel aus.
 | Alarm bei schneller Änderung kommt nicht | steht dort dauernd **wird gemessen …**, die Grenze höher wählen, siehe [7.3](#73-alarm-bei-schneller-änderung) |
 | Ein Teil des Bildes fehlt | es ist vergrößert: Taste **0** oder **🔍 … ✕** im Bild |
 | Alarmton stört | **Messwerte → Alarme → Ton aus**, oder das Häkchen **Ton** entfernen |
+| Eine Serie zeigt „wurde inzwischen geändert“ oder ist nicht mehr lesbar | Dateien wurden verschoben, gelöscht oder überschrieben: neu öffnen |
 | Aufnahme endet von selbst | roten Streifen lesen: Datenträger voll oder entfernt |
 | „Die Bilder sind verschieden groß“ | beide Aufnahmen gleich drehen |
 | Stream nicht erreichbar | Firewall-Frage bestätigt? Beide Geräte im selben Netz? **im Netzwerk** gewählt? Port frei? |
@@ -844,6 +874,10 @@ Nein, sie färbt nur Temperaturen ein. Auch eine Spiegelung kann sie einfärben.
 **Läuft die Messung weiter, wenn ich ein Standbild ansehe?**
 Ja, nur die Anzeige steht.
 
+**Gehen Messwerte verloren, wenn der PC viel zu tun hat?**
+Nein (*neu nach Version 0.8.0*). Bilder, die inzwischen ankommen, werden nachgeholt und mit ihrer eigenen Zeit gemessen: für
+Alarme, Verlauf, Protokoll und Rohdaten. Nur Videos lassen dann Bilder aus, ebenso die Messwert-Datei zum Video.
+
 **Überträgt das Programm Daten ins Internet?**
 Nein. Es gibt keine Telemetrie und keine Update-Prüfung. Nur Stream und CAN geben Werte weiter, und beide müssen von Hand
 gestartet werden.
@@ -869,6 +903,7 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 | `alarm_….tcraw`, `….tcraw.txt` | Rohdaten eines Alarms mit Vorlauf |
 | `bericht_….html`, `vergleich_…` | Messbericht und Vergleich |
 | `aufnahme_….avi`, `bilder_…` | ausgegebene Aufnahme |
+| `auswertung_….csv` | Tabelle über viele Aufnahmen |
 
 **`.tcraw`** – Kopf: `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert. Danach je Bild die Zeit in ms
 (f64) und die Rohwerte (u16, Kelvin × 64).
@@ -877,8 +912,8 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 
 **Temperatur-Tabelle `.csv`** – eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen.
 
-**Verlauf/Protokoll `.csv`** – Datum/Uhrzeit auf die Millisekunde, vergangene Millisekunden, je Messwert eine Spalte. Beim CSV-Export folgt
-„Marke“, wenn Marken gesetzt sind.
+**Verlauf/Protokoll `.csv`** – Datum/Uhrzeit auf die Millisekunde, vergangene Millisekunden, je Messwert eine Spalte. Beim CSV-Export folgen
+„Verdichtet auf [s]“, wenn ältere Werte verdichtet sind, und „Marke“, wenn Marken gesetzt sind.
 
 **Selbst bauen:** siehe [README](../README.md#selbst-bauen).
 

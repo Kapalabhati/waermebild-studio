@@ -22,6 +22,7 @@ use eframe::egui::{
 use std::collections::VecDeque;
 
 mod alarm;
+mod batch;
 mod compare;
 mod edit;
 mod event;
@@ -38,6 +39,7 @@ mod session;
 mod zoom;
 
 use alarm::Alarms;
+use batch::Batch;
 use compare::Compare;
 use edit::Undo;
 use event::EventRec;
@@ -531,6 +533,8 @@ struct Outage {
     trying: bool,
 }
 
+/// Longest time spent on pictures that arrived meanwhile before the window is drawn again.
+const CATCH_UP: Duration = Duration::from_millis(80);
 const RETRY_EVERY: Duration = Duration::from_secs(3);
 /// Tools allowed at the same time.
 const MAX_TOOLS: usize = 16;
@@ -618,8 +622,14 @@ pub struct ThermoApp {
     frame_times: VecDeque<Instant>,
 
     frame: Option<ThermalFrame>,
+    /// when the last live picture arrived
+    frame_at: Instant,
+    /// pictures are still waiting to be measured
+    behind: bool,
     ema: Option<Vec<f32>>,
     new_frame: bool,
+    /// measured, but not yet offered to video and interval photos
+    to_capture: bool,
     temps: Vec<f32>,
     stats: FrameStats,
     colors: Vec<Color32>,
@@ -684,6 +694,7 @@ pub struct ThermoApp {
     event: EventRec,
     rates: Rates,
     gallery: Gallery,
+    batch: Batch,
     show_help: bool,
     offer: Option<Offer>,
     /// names of the saved templates; `None` = not read yet
@@ -836,8 +847,11 @@ impl ThermoApp {
             design: Design::Dark,
             frame_times: VecDeque::new(),
             frame: None,
+            frame_at: Instant::now(),
+            behind: false,
             ema: None,
             new_frame: false,
+            to_capture: false,
             temps: Vec::new(),
             stats: FrameStats::default(),
             colors: Vec::new(),
@@ -893,6 +907,7 @@ impl ThermoApp {
             event: EventRec::default(),
             rates: Rates::default(),
             gallery: Gallery::default(),
+            batch: Batch::default(),
             show_help: false,
             offer: None,
             templates: None,
@@ -1100,6 +1115,15 @@ impl ThermoApp {
 
     fn now_s(&self) -> f64 {
         self.t0.elapsed().as_secs_f64() + self.t_offset
+    }
+
+    /// When the picture being measured arrived. While the window is busy, pictures wait; their
+    /// values still belong to this moment.
+    fn measured_at(&self) -> Instant {
+        match self.source {
+            Source::Camera(_) | Source::Demo(_) => self.frame_at,
+            _ => Instant::now(),
+        }
     }
 
     fn log(&mut self, msg: impl Into<String>) {
@@ -1339,24 +1363,15 @@ impl ThermoApp {
             None if self.rotation % 2 == 1 => (SENSOR_H, SENSOR_W),
             None => (SENSOR_W, SENSOR_H),
         };
-        // position in the file → id, for the tools a difference refers to
-        let mut ids = Vec::new();
-        for line in v.all("werkzeug").into_iter().take(MAX_TOOLS) {
-            let mut saved = tool_from_text(&line);
-            if let Some(Shape::Delta { a, b }) = saved.as_mut().map(|t| &mut t.shape) {
-                let id = |n: u32| ids.get((n as usize).wrapping_sub(1)).copied().flatten();
-                match (id(*a), id(*b)) {
-                    (Some(x), Some(y)) => (*a, *b) = (x, y),
-                    _ => saved = None,
-                }
+        // number in the file → id
+        let mut ids: Vec<(u32, u32)> = Vec::new();
+        for mut saved in saved_tools(v) {
+            if let Shape::Delta { a, b } = &mut saved.shape {
+                let id = |n: u32| ids.iter().find(|i| i.0 == n).map_or(0, |i| i.1);
+                (*a, *b) = (id(*a), id(*b));
             }
-            let Some(saved) = saved else {
-                v.bad.push(trf!("Messwerkzeug „{line}“", line = line.chars().take(30).collect::<String>()));
-                ids.push(None);
-                continue;
-            };
             let id = self.add_tool(saved.shape);
-            ids.push(Some(id));
+            ids.push((saved.id, id));
             let t = self.tools.last_mut().unwrap();
             *t = Tool { id, ..saved };
             clamp_shape(&mut t.shape, w as f32, h as f32);
@@ -1869,6 +1884,7 @@ impl ThermoApp {
     }
 
     fn camera_msg(&mut self, msg: CamMsg) {
+        self.measure_waiting();
         match msg {
             CamMsg::Devices(list) => {
                 self.probing = false;
@@ -1908,10 +1924,10 @@ impl ThermoApp {
                     o.next_try = Instant::now() + RETRY_EVERY;
                 }
             }
-            CamMsg::Frame(f) => {
+            CamMsg::Frame(f, at) => {
                 if matches!(self.source, Source::Camera(_)) {
                     self.last_cam_frame = Instant::now();
-                    self.incoming(f);
+                    self.incoming_at(f, at);
                 }
             }
             CamMsg::Closed => {
@@ -1927,20 +1943,27 @@ impl ThermoApp {
     }
 
     fn poll_sources(&mut self, ctx: &egui::Context) {
-        // camera worker messages
+        // every picture is measured, also those that arrived while the window was busy; after a
+        // long wait in several steps, so that the window stays usable
+        let begin = Instant::now();
+        self.behind = false;
         while let Ok(msg) = self.worker.rx.try_recv() {
             self.camera_msg(msg);
-        }
-        self.outage_tick(ctx);
-        // demo frames
-        let mut demo_frames = Vec::new();
-        if let Source::Demo(d) = &self.source {
-            while let Ok(f) = d.rx.try_recv() {
-                demo_frames.push(f);
+            if begin.elapsed() >= CATCH_UP {
+                self.behind = true;
+                break;
             }
         }
-        for f in demo_frames {
-            self.incoming(f);
+        self.outage_tick(ctx);
+        while !self.behind {
+            let Source::Demo(d) = &self.source else { break };
+            let Ok((f, at)) = d.rx.try_recv() else { break };
+            self.measure_waiting();
+            self.incoming_at(f, at);
+            self.behind = begin.elapsed() >= CATCH_UP;
+        }
+        if self.behind {
+            ctx.request_repaint();
         }
         // playback
         let dt = ctx.input(|i| i.stable_dt).min(0.2) as f64;
@@ -1994,9 +2017,14 @@ impl ThermoApp {
         self.new_frame = true;
     }
 
-    /// A new frame from the camera or the demo.
+    #[cfg(test)]
     fn incoming(&mut self, raw: ThermalFrame) {
-        let now = Instant::now();
+        self.incoming_at(raw, Instant::now());
+    }
+
+    /// A new frame from the camera or the demo, which arrived at `now`.
+    fn incoming_at(&mut self, raw: ThermalFrame, now: Instant) {
+        self.frame_at = now;
         self.frame_times.push_back(now);
         while let Some(f) = self.frame_times.front() {
             if now.duration_since(*f) > Duration::from_secs(1) {
@@ -2010,7 +2038,7 @@ impl ThermoApp {
         self.event_frame(&f, now);
         self.rates.see(&f);
         // everything goes on behind a still picture; only the window shows the old one
-        match self.raw_rec.as_mut().map(|r| r.push(&f)) {
+        match self.raw_rec.as_mut().filter(|r| now >= r.started).map(|r| r.push_at((now - r.started).as_secs_f64() * 1000.0, &f)) {
             Some(Ok(true)) => self.raw_settled = false,
             Some(Ok(false)) => self.stop_raw_recording(tr("beendet (Bildgröße geändert)")),
             Some(Err(e)) => {
@@ -2057,6 +2085,27 @@ impl ThermoApp {
     // ------------------------------------------------------------ processing
 
     fn process(&mut self, ctx: &egui::Context) {
+        if self.frame.is_none() {
+            self.use_settings();
+            return;
+        }
+        self.measure_waiting();
+        if std::mem::take(&mut self.to_capture) {
+            // drawing pictures takes much longer than measuring: only the newest one
+            self.write_video_values();
+            self.capture_tick();
+        } else {
+            self.use_settings();
+            self.evaluate(false);
+        }
+        if self.can.is_some() {
+            self.can_tick();
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// Tables for the emission values and the palette chosen.
+    fn use_settings(&mut self) {
         if self.lut.settings != self.emission {
             self.lut = TempLut::build(&self.emission);
         }
@@ -2064,22 +2113,21 @@ impl ThermoApp {
             self.pal_lut = self.palette.lut();
             self.pal_for = self.palette;
         }
-        if self.frame.is_none() {
+    }
+
+    /// Measures the picture that arrived last, if that has not happened yet: values, alarms,
+    /// curve and log.
+    fn measure_waiting(&mut self) {
+        if self.frame.is_none() || !std::mem::take(&mut self.new_frame) {
             return;
         }
-        self.evaluate(self.new_frame);
-        if self.new_frame {
-            self.new_frame = false;
-            self.rate_tick(self.alarm_clock());
-            self.alarm_tick(self.alarm_clock());
-            self.sample_history();
-            self.write_logs();
-            self.capture_tick();
-        }
-        if self.can.is_some() {
-            self.can_tick();
-        }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        self.use_settings();
+        self.evaluate(true);
+        self.rate_tick(self.alarm_clock());
+        self.alarm_tick(self.alarm_clock());
+        self.sample_history();
+        self.write_logs();
+        self.to_capture = true;
     }
 
     /// Temperatures, statistics, tool readings and colours of `self.frame`.
@@ -2214,7 +2262,7 @@ impl ThermoApp {
                 return;
             }
         }
-        let now = self.now_s();
+        let now = self.measured_at().saturating_duration_since(self.t0).as_secs_f64() + self.t_offset;
         if now - self.last_sample < self.sample_every {
             return;
         }
@@ -2234,7 +2282,12 @@ impl ThermoApp {
                 vals.push((k, v));
             }
         }
+        let before = self.history.thinned.map(|t| t.1);
         self.history.push(now, &vals);
+        let after = self.history.thinned.map(|t| t.1);
+        if let Some(s) = after.filter(|_| after != before) {
+            self.log(trf!("Langer Verlauf: Ältere Werte sind ab jetzt verdichtet, je {time} bleiben der kleinste und der größte", time = crate::chart::fmt_section(s)));
+        }
     }
 
     /// Columns of a table that begins now.
@@ -2274,9 +2327,10 @@ impl ThermoApp {
     fn csv_row(&self, ids: &Columns, started: Instant) -> Vec<String> {
         let (st, u) = (ids.style, ids.unit);
         let n = |c: f32| st.num(u.from_c(c), 2);
+        let at = self.measured_at();
         let mut r = vec![
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
-            format!("{}", started.elapsed().as_millis()),
+            clock_at(at).format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            format!("{}", at.saturating_duration_since(started).as_millis()),
             n(self.stats.max),
             n(self.stats.min),
             n(self.stats.mean),
@@ -2299,22 +2353,27 @@ impl ThermoApp {
     }
 
     fn write_logs(&mut self) {
+        let now = self.measured_at();
         let due = match self.last_log {
             None => true,
-            Some(t) => t.elapsed().as_secs_f32() >= self.log_every,
+            Some(t) => now.saturating_duration_since(t).as_secs_f32() >= self.log_every,
         };
         if due {
             let row = self.logger.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
             let mut r = Ok(());
             if let (Some(row), Some((lg, ids))) = (row, &mut self.logger) {
                 r = lg.row(&row, &ids.style);
-                self.last_log = Some(Instant::now());
+                self.last_log = Some(now);
             }
             if let Err(e) = r {
                 self.logger = None;
                 self.alert(trf!("Temperatur-Protokoll abgebrochen: {e}", e = e));
             }
         }
+    }
+
+    /// One row for each picture of the video.
+    fn write_video_values(&mut self) {
         let row = self.video_csv.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
         let mut r = Ok(());
         if let (Some(row), Some((lg, ids))) = (row, &mut self.video_csv) {
@@ -3308,6 +3367,11 @@ impl ThermoApp {
             let name = names.iter().find(|n| n.0 == s.key).map_or(&s.name, |n| &n.1);
             header.push(st.text(&format!("{name} [{}]", s.unit(self.unit))));
         }
+        // only when something was thinned out, like the marks
+        let thinned = self.history.thinned.is_some();
+        if thinned {
+            header.push("Verdichtet auf [s]".to_string());
+        }
         // only with marks, so that tables without them look as always
         let marks = !self.history.marks.is_empty();
         if marks {
@@ -3327,6 +3391,10 @@ impl ThermoApp {
                     for s in self.history.series.iter().filter(|s| !s.gone) {
                         row.push(s.values.get(i).map(|v| st.num(s.conv(self.unit, *v), 2)).unwrap_or_default());
                     }
+                    if thinned {
+                        // seconds of which this is the lowest or highest value; 0 = as measured
+                        row.push(st.num(self.history.section_of(i).unwrap_or(0.0) as f32, 2));
+                    }
                     if marks {
                         row.push(match self.history.marks_at(i) {
                             m if m.is_empty() => m,
@@ -3339,7 +3407,13 @@ impl ThermoApp {
                 }
                 let n = l.rows;
                 match l.finish() {
-                    Ok(()) => self.log(trf!("Verlauf exportiert ({n}): {path}", n = lang::rows(n), path = path.display())),
+                    Ok(()) => {
+                        self.log(trf!("Verlauf exportiert ({n}): {path}", n = lang::rows(n), path = path.display()));
+                        if let Some((end, s)) = self.history.thinned {
+                            let end = date_time(origin + chrono::Duration::milliseconds((end * 1000.0).round() as i64));
+                            self.log(trf!("Darin sind Werte vor {end} verdichtet: je {time} der kleinste und der größte (Spalte „Verdichtet auf“)", end = end, time = crate::chart::fmt_section(s)));
+                        }
+                    }
                     Err(e) => self.alert(trf!("Export unvollständig: {e}", e = e)),
                 }
             }
@@ -4528,6 +4602,13 @@ impl ThermoApp {
         if ui.add(big_button(tr("📄 Messbericht …"), self.report.open)).on_hover_text(tr("Bild, Messwerte, Verlauf und Alarme als druckbare Datei")).clicked() {
             self.report.open = !self.report.open;
         }
+        if ui.add(big_button(tr("📊 Viele Aufnahmen auswerten …"), self.batch.open)).on_hover_text(tr("Alle Rohdaten eines Ordners mit denselben Messwerkzeugen: eine Tabelle mit einer Zeile je Aufnahme")).clicked() {
+            if self.batch.open {
+                self.batch.open = false;
+            } else {
+                self.show_batch();
+            }
+        }
         self.export_ui(ui);
         section(ui, tr("🏷 Beschriftung (Foto, Intervall, Video)"));
         ui.add_enabled_ui(self.video.is_none(), |ui| {
@@ -5331,6 +5412,21 @@ fn tool_from_text(line: &str) -> Option<Tool> {
     })
 }
 
+/// Tools of a settings file, a template or a recording; their ids are their numbers in the file.
+/// Lines that cannot be read are noted in `v.bad`.
+fn saved_tools(v: &mut Values) -> Vec<Tool> {
+    let mut out: Vec<Tool> = Vec::new();
+    for (i, line) in v.all("werkzeug").into_iter().take(MAX_TOOLS).enumerate() {
+        let there = |n: u32| out.iter().any(|t| t.id == n);
+        let saved = tool_from_text(&line).filter(|t| !matches!(t.shape, Shape::Delta { a, b } if !there(a) || !there(b)));
+        match saved {
+            Some(t) => out.push(Tool { id: i as u32 + 1, ..t }),
+            None => v.bad.push(trf!("Messwerkzeug „{line}“", line = line.chars().take(30).collect::<String>())),
+        }
+    }
+    out
+}
+
 fn measure(shape: &Shape, temps: &[f32], w: usize, h: usize) -> Reading {
     if temps.len() != w * h || w == 0 || h == 0 {
         return Reading::one(f32::NAN);
@@ -5427,6 +5523,11 @@ fn measure(shape: &Shape, temps: &[f32], w: usize, h: usize) -> Reading {
             r
         }
     }
+}
+
+/// Time of day at a moment that has just passed.
+fn clock_at(at: Instant) -> chrono::DateTime<chrono::Local> {
+    chrono::Local::now() - chrono::Duration::from_std(at.elapsed()).unwrap_or_default()
 }
 
 /// Last-modified time of a file as local time.
@@ -5696,8 +5797,12 @@ impl eframe::App for ThermoApp {
         theme::follow(&ctx);
         self.poll_sources(&ctx);
         self.export_tick(&ctx);
+        self.batch_tick();
         self.process(&ctx);
-        self.event_tick(Instant::now(), false);
+        if !self.behind {
+            // pictures still waiting can belong to the recording of an alarm
+            self.event_tick(Instant::now(), false);
+        }
         self.disk_tick();
         self.data_tick();
         let live = self.show_still();
@@ -5718,6 +5823,7 @@ impl eframe::App for ThermoApp {
             self.report_window(&ctx);
             self.compare_window(&ctx);
             self.gallery_window(&ctx);
+            self.batch_window(&ctx);
         }
         self.help_window(&ctx);
         self.undo_tick(&ctx);
@@ -5776,6 +5882,14 @@ impl eframe::App for ThermoApp {
                 if let Some(dir) = std::env::var_os("WBS_REPORT").map(PathBuf::from) {
                     self.out_dir = dir;
                     self.show_gallery();
+                }
+            }
+            // WBS_DEMO=mehrfach: evaluate all recordings in the folder WBS_REPORT
+            if self.frames_drawn == 12 && std::env::var("WBS_DEMO").is_ok_and(|v| v == "mehrfach") {
+                if let Some(dir) = std::env::var_os("WBS_REPORT").map(PathBuf::from) {
+                    self.out_dir = dir;
+                    self.show_batch();
+                    self.start_batch();
                 }
             }
             // WBS_DEMO=mehrbild: report with two pictures
@@ -6031,6 +6145,85 @@ mod tests {
         id
     }
 
+    /// A window that is busy for a while changes nothing in what is recorded: alarms, curve, log,
+    /// raw data, time lapse and the time before an alarm are the same as with a quick one.
+    #[test]
+    fn busy_window_measures_the_same() {
+        const N: usize = 400;
+        type Table = Vec<(u16, f64)>;
+        let run = |step: usize, every: f32| {
+            let (mut app, dir) = measuring_app(&format!("beschaeftigt_{step}_{every}"));
+            let ctx = app.egui_ctx.clone();
+            app.tools.clear();
+            app.add_tool(Shape::Spot { x: 100.0, y: 20.0 });
+            app.add_tool(Shape::Area { x0: 90.0, y0: 10.0, x1: 110.0, y1: 30.0 });
+            for (t, wait) in app.tools.iter_mut().zip([0.0, 0.1]) {
+                (t.hi_on, t.hi, t.hi_wait) = (true, 60.0, wait);
+            }
+            app.history.clear();
+            // the last of 400 pictures, one every 40 ms, arrives now
+            let base = Instant::now() - Duration::from_millis(40 * N as u64);
+            (app.t0, app.t_offset, app.last_sample) = (base, 0.0, -1.0);
+            (app.noise_filter, app.log_every, app.sample_every) = (1, 0.0, 0.1);
+            (app.event.on, app.event.before, app.event.after) = (true, 1.0, 0.7);
+            app.raw_every = every;
+            app.toggle_raw();
+            app.toggle_logger();
+            app.raw_rec.as_mut().unwrap().started = base;
+            app.logger.as_mut().unwrap().0.started = base;
+            let (raw, log) = (app.raw_rec.as_ref().unwrap().path.clone(), app.logger.as_ref().unwrap().0.path.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.worker.rx = rx;
+            let still = picture();
+            for i in 0..N {
+                let mut f = still.clone();
+                // every 100 pictures a peak of 120 ms: too short for a slow window
+                if i % 100 >= 60 && i % 100 < 63 {
+                    f.raw.iter_mut().for_each(|r| *r += 64 * 80 + i as u16);
+                }
+                f.raw[0] = i as u16;
+                tx.send(CamMsg::Frame(f, base + Duration::from_millis(40 * i as u64))).unwrap();
+                if (i + 1) % step == 0 {
+                    loop {
+                        app.poll_sources(&ctx);
+                        app.process(&ctx);
+                        if !app.behind {
+                            break;
+                        }
+                    }
+                    app.event_tick(app.frame_at, false);
+                }
+            }
+            app.stop_raw_recording("");
+            app.stop_logger();
+            app.end_event();
+            let read = |p: &std::path::Path| -> Table {
+                let mut r = RawReader::open(p).unwrap();
+                (0..r.frames).map(|i| r.read(i).map(|(t, f)| (f.raw[0], t)).unwrap()).collect()
+            };
+            let mut events: Vec<PathBuf> = std::fs::read_dir(&app.out_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "tcraw") && *p != raw).collect();
+            events.sort_by_key(|p| read(p)[0].0);
+            // without the time of day, which is taken a moment later
+            let rows: Vec<String> = std::fs::read_to_string(log).unwrap().lines().map(|l| l.split_once(';').unwrap().1.to_string()).collect();
+            let alarms: Vec<_> = app.alarms.list.iter().map(|a| (a.peak, a.seconds, a.ended.is_some())).collect();
+            let curve: Vec<_> = app.history.times.iter().copied().zip(app.history.series[0].values.iter().copied()).collect();
+            let out = (alarms, curve, rows, read(&raw), events.iter().map(|p| read(p)).collect::<Vec<Table>>());
+            let _ = std::fs::remove_dir_all(dir);
+            out
+        };
+        for every in [0.0, 1.0] {
+            let quick = run(1, every);
+            assert_eq!((quick.2.len(), quick.3.len()), (N + 1, if every > 0.0 { 16 } else { N }));
+            assert_eq!(quick.3.iter().map(|r| r.1.round() as u64).collect::<Vec<_>>(), (0..N as u64).step_by(if every > 0.0 { 25 } else { 1 }).map(|i| i * 40).collect::<Vec<_>>());
+            assert_eq!(quick.4.len(), 4, "jede Spitze hat ihre eigene Aufzeichnung");
+            assert!(quick.0.len() >= 4 && quick.0.iter().all(|a| a.0 > 80.0));
+            for step in [5, 50, N] {
+                let slow = run(step, every);
+                assert!(quick == slow, "Fenster zeichnet nur jedes {step}. Bild");
+            }
+        }
+    }
+
     /// Readings of version 0.6.0: they must never change with unchanged settings.
     #[test]
     fn same_tool_readings_as_before() {
@@ -6235,7 +6428,7 @@ mod tests {
         app.camera_msg(CamMsg::Opened("Testkamera".into()));
         app.toggle_raw();
         for _ in 0..3 {
-            app.camera_msg(CamMsg::Frame(picture()));
+            app.camera_msg(CamMsg::Frame(picture(), Instant::now()));
             app.process(&ctx);
         }
         let samples = app.history.times.len();
@@ -6257,7 +6450,7 @@ mod tests {
         assert!(app.outage.is_none());
         assert!(app.history.times.len() > samples, "Verlauf bleibt, mit Lücke");
         assert!(app.history.series[0].values.last().unwrap().is_nan());
-        app.camera_msg(CamMsg::Frame(picture()));
+        app.camera_msg(CamMsg::Frame(picture(), Instant::now()));
         let path = app.raw_rec.as_ref().unwrap().path.clone();
         app.toggle_raw();
         assert_eq!(RawReader::open(&path).unwrap().frames, 4);

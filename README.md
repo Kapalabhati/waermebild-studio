@@ -79,7 +79,7 @@ mit hellem und dunklem Design.
 - Temperaturverlauf als Kurve, Export als CSV (Datum/Uhrzeit auf die Millisekunde und
   vergangene Millisekunden), mit dem Mausrad vergrößern; Differenzen mit eigener Skala rechts
 - *neu nach Version 0.8.0:* Marken mit Text im Verlauf, Wartezeit für Alarme, Werkzeuge kopieren und pixelgenau setzen,
-  Alarm bei schneller Änderung (K je Minute)
+  Alarm bei schneller Änderung (K je Minute); Verläufe über viele Tage behalten ihren Anfang, ältere Werte werden verdichtet
 
 **Aufnehmen**
 - Foto, Intervall-Fotos, Video (AVI/MJPEG)
@@ -132,7 +132,8 @@ mit hellem und dunklem Design.
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
 - zwei Aufnahmen vergleichen: Differenzbild und Differenz je Messwerkzeug
 - Messbericht als druckbare HTML-Datei, die ohne Internet auskommt
-- *neu nach Version 0.8.0:* Übersicht der Aufnahmen mit Vorschaubildern, Messbericht mit mehreren Bildern
+- *neu nach Version 0.8.0:* Übersicht der Aufnahmen mit Vorschaubildern, Messbericht mit mehreren Bildern,
+  viele Aufnahmen auf einmal auswerten (Tabelle mit einer Zeile je Aufnahme), Serien über 2 GB öffnen
 - Aufnahme als Video oder Einzelbilder ausgeben
 - Histogramm und Bereichsanalyse (Maximum, Minimum, Mittelwert, Median, Streuung, Spannweite,
   Anteil über einer Schwelle)
@@ -213,7 +214,7 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 src/
 ├── main.rs       Programmstart, Kommandozeile (--screenshot, --size, --lang, --theme)
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
-├── app/          alarm (Alarme), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
+├── app/          alarm (Alarme), batch (viele Aufnahmen auswerten), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
 │                 export (Video/Bilder), full (Vollbild), gallery (Übersicht), known (ε aus Temperatur),
 │                 marks (Marken), rate (schnelle Änderung), scale (Farbskala), zoom (Vergrößern),
 │                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)

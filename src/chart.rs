@@ -1,11 +1,17 @@
 //! Temperature history: stored samples and the time chart.
 
-use crate::lang::{decimal, tr};
+use crate::lang::{decimal, tr, trf};
 use crate::theme::{self, colors, readable};
 use crate::thermal::{fmt_num, TempUnit};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
+/// More rows are never kept, however long the measurement lasts. With every curve possible
+/// they need about 180 MB.
 pub const MAX_SAMPLES: usize = 400_000;
+/// The newest rows, which stay as they were measured.
+const EXACT: usize = MAX_SAMPLES / 2;
+/// Time sections the older part is divided into at most; each keeps up to three rows.
+const SECTIONS: f64 = 50_000.0;
 
 pub struct Series {
     pub key: u64,
@@ -50,11 +56,75 @@ pub struct History {
     pub series: Vec<Series>,
     /// notes at a moment, in the order of time
     pub marks: Vec<(f64, String)>,
+    /// Samples before the first time are thinned out: of every section of so many seconds the
+    /// lowest and the highest value are left.
+    pub thinned: Option<(f64, f64)>,
 }
 
 impl History {
     pub fn new() -> Self {
-        Self { times: Vec::new(), series: Vec::new(), marks: Vec::new() }
+        Self { times: Vec::new(), series: Vec::new(), marks: Vec::new(), thinned: None }
+    }
+
+    /// Length of the section sample `i` stands for; `None` = as measured.
+    pub fn section_of(&self, i: usize) -> Option<f64> {
+        self.thinned.filter(|(end, _)| self.times[i] < *end).map(|t| t.1)
+    }
+
+    /// Thins out everything but the newest samples. Sections begin at multiples of their
+    /// length, which only ever doubles: thinning again keeps exactly the same extremes.
+    fn thin_out(&mut self) {
+        let old = self.times.len().saturating_sub(EXACT);
+        if old == 0 {
+            return;
+        }
+        let end = self.times[old];
+        let mut step = self.thinned.map_or(0.25, |t| t.1);
+        while (end - self.times[0]) / step > SECTIONS - 1.0 {
+            step *= 2.0;
+        }
+        self.thinned = Some((end, step));
+        // a row without any value is a gap in all curves, e.g. while the camera was lost
+        let empty: Vec<bool> = (0..old).map(|i| self.series.iter().all(|s| !s.values[i].is_finite())).collect();
+        // sections, and which of their rows stay
+        let mut times = Vec::with_capacity(MAX_SAMPLES + 1);
+        let mut sections = Vec::new();
+        let mut from = 0;
+        while from < old {
+            let section = (self.times[from] / step).floor();
+            let to = from + self.times[from..old].partition_point(|t| (t / step).floor() <= section).max(1);
+            let rows = from..to;
+            from = to;
+            // the first and the last row with values carry the extremes, a gap stays where it was
+            let first = rows.clone().find(|k| !empty[*k]);
+            let last = rows.clone().rev().find(|k| !empty[*k]);
+            let gap = first.zip(last).and_then(|(a, b)| (a..b).find(|k| empty[*k])).or_else(|| rows.clone().find(|k| empty[*k]));
+            let mut keep = [first, last.filter(|_| last != first), gap];
+            keep.sort_unstable();
+            times.extend(keep.iter().flatten().map(|k| self.times[*k]));
+            sections.push((rows, first, keep));
+        }
+        times.extend_from_slice(&self.times[old..]);
+        for s in &mut self.series {
+            let mut values = Vec::with_capacity(MAX_SAMPLES + 1);
+            for (rows, first, keep) in &sections {
+                let (mut low, mut high) = ((f32::INFINITY, 0), (f32::NEG_INFINITY, 0));
+                for (k, v) in s.values[rows.clone()].iter().enumerate().filter(|v| v.1.is_finite()) {
+                    low = if *v < low.0 { (*v, k) } else { low };
+                    high = if *v > high.0 { (*v, k) } else { high };
+                }
+                // in the order they came
+                let (one, two) = match (low.0.is_finite(), low.1 <= high.1) {
+                    (false, _) => (f32::NAN, f32::NAN),
+                    (_, true) => (low.0, high.0),
+                    _ => (high.0, low.0),
+                };
+                values.extend(keep.iter().flatten().map(|k| if empty[*k] { f32::NAN } else if Some(*k) == *first { one } else { two }));
+            }
+            values.extend_from_slice(&s.values[old..]);
+            s.values = values;
+        }
+        self.times = times;
     }
 
     pub fn ensure(&mut self, key: u64, name: &str, color: Color32, diff: bool) {
@@ -101,13 +171,7 @@ impl History {
             s.values.push(v);
         }
         if self.times.len() > MAX_SAMPLES {
-            let cut = MAX_SAMPLES / 10;
-            self.times.drain(0..cut);
-            for s in &mut self.series {
-                s.values.drain(0..cut.min(s.values.len()));
-            }
-            let first = self.times[0];
-            self.marks.retain(|m| m.0 >= first);
+            self.thin_out();
         }
     }
 
@@ -136,6 +200,7 @@ impl History {
     pub fn clear(&mut self) {
         self.times.clear();
         self.marks.clear();
+        self.thinned = None;
         self.series.retain(|s| !s.gone);
         for s in &mut self.series {
             s.values.clear();
@@ -186,6 +251,15 @@ pub fn fmt_time(secs: f64, span: f64) -> String {
     }
 }
 
+/// Length of a section of the thinned out part: „0,5 s“, „4 min“.
+pub fn fmt_section(secs: f64) -> String {
+    if secs < 100.0 {
+        format!("{} s", fmt_num(secs as f32, if secs < 1.0 { 2 } else { 0 }))
+    } else {
+        format!("{} min", fmt_num((secs / 60.0) as f32, 1))
+    }
+}
+
 /// Samples from `from` to `to`, plus one on each side so lines reach the edge.
 fn span_index(times: &[f64], from: f64, to: f64) -> (usize, usize) {
     let a = times.partition_point(|t| *t < from).saturating_sub(1);
@@ -228,8 +302,12 @@ pub fn visible_points(times: &[f64], values: &[f32], from: f64, to: f64, columns
         return (a..b).collect();
     }
     let mut out = Vec::with_capacity(columns * 3);
+    // columns of equal time, not of equal number: older samples can be thinned out
+    let (begin, width) = (times[a], (times[b - 1] - times[a]) / columns as f64);
+    let mut j = a;
     for c in 0..columns {
-        let (i, j) = (a + n * c / columns, a + n * (c + 1) / columns);
+        let i = j;
+        j = if c + 1 == columns { b } else { i + times[i..b].partition_point(|t| *t < begin + width * (c + 1) as f64) };
         let ok = || (i..j).filter(|k| values[*k].is_finite());
         let lo = ok().min_by(|x, y| values[*x].total_cmp(&values[*y]));
         let hi = ok().max_by(|x, y| values[*x].total_cmp(&values[*y]));
@@ -447,6 +525,9 @@ pub fn draw_chart(
             let px = x_at(tt);
             painter.line_segment([Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())], Stroke::new(1.0, colors().muted));
             let mut lines = vec![format!("t = {}", fmt_time(tt - start_label, 1000.0))];
+            if let Some(s) = hist.section_of(idx) {
+                lines.push(trf!("verdichtet: kleinster oder größter Wert aus {time}", time = fmt_section(s)));
+            }
             for s in hist.series.iter().filter(|s| s.shown()) {
                 if let Some(v) = s.values.get(idx) {
                     if v.is_finite() {
@@ -496,15 +577,124 @@ mod tests {
         assert!(h.marks.is_empty());
     }
 
+    /// Two weeks with a value every 0.2 s: the beginning, all peaks, gaps and marks are still
+    /// there, and there are never more rows than allowed.
     #[test]
-    fn old_marks_go_with_their_samples() {
+    fn long_measurements_keep_their_beginning() {
         let mut h = History::new();
+        h.ensure(1, "A", Color32::WHITE, false);
+        h.ensure(2, "D", Color32::RED, true);
         h.mark(5.0, "alt");
-        h.mark(MAX_SAMPLES as f64 - 5.0, "neu");
-        for t in 0..=MAX_SAMPLES {
-            h.push(t as f64, &[]);
+        const N: usize = 6_000_000;
+        let peaks = [777usize, 123_456, 200_001, 1_999_999, 4_500_000];
+        let gaps = [50_000usize, 3_000_000];
+        let time = |i: usize| i as f64 * 0.2 + 90.0;
+        let (mut steps, mut most) = (vec![], 0);
+        for i in 0..N {
+            let v = 20.0 + (i % 100) as f32 * 0.01;
+            if gaps.contains(&i) {
+                h.push(time(i), &[]);
+            } else if peaks.contains(&i) {
+                h.push(time(i), &[(1, 500.0 + (i % 1000) as f32), (2, -90.0)]);
+            } else {
+                h.push(time(i), &[(1, v), (2, v - 20.0)]);
+            }
+            most = most.max(h.times.len());
+            if let Some((_, s)) = h.thinned.filter(|t| steps.last() != Some(&t.1)) {
+                steps.push(s);
+            }
         }
-        assert_eq!(h.marks.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["neu"]);
+        assert!(most <= MAX_SAMPLES, "{most} Zeilen");
+        assert!(steps.windows(2).all(|w| w[1] == w[0] * 2.0) && steps.len() > 3, "{steps:?}");
+        assert!(h.series.iter().all(|s| s.values.len() == h.times.len()));
+        assert!(h.times.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!((h.times[0], *h.times.last().unwrap()), (time(0), time(N - 1)));
+        assert_eq!(h.marks.len(), 1);
+        let (end, step) = h.thinned.unwrap();
+        // every peak once and within its section, in both curves
+        for p in peaks {
+            let want = 500.0 + (p % 1000) as f32;
+            let at: Vec<usize> = (0..h.times.len()).filter(|k| h.series[0].values[*k] == want).collect();
+            assert_eq!(at.len(), 1, "Spitze {p}");
+            assert_eq!((h.times[at[0]] / step).floor(), (time(p) / step).floor());
+        }
+        assert_eq!(h.series[1].values.iter().filter(|v| **v == -90.0).count(), peaks.len());
+        for g in gaps {
+            assert!((0..h.times.len()).any(|k| h.series[0].values[k].is_nan() && h.times[k] == time(g)), "Lücke {g}");
+        }
+        // no value that was never measured, and the lowest and the highest of every section
+        for k in (0..h.times.len()).filter(|k| h.section_of(*k).is_some()).step_by(997) {
+            let v = h.series[0].values[k];
+            assert!(v.is_nan() || v == 20.0 || v == 20.99 || v >= 500.0, "{v}");
+        }
+        // the newest half is as it was measured
+        let first = h.times.partition_point(|t| *t < end);
+        assert!(h.times.len() - first >= EXACT);
+        assert!(h.section_of(first - 1).is_some() && h.section_of(first).is_none());
+        assert!((h.times[first + 1] - h.times[first] - 0.2).abs() < 1e-6);
+        h.clear();
+        assert!(h.thinned.is_none());
+    }
+
+    #[test]
+    fn thinning_never_loses_an_extreme_or_a_gap() {
+        // many curves with values that come and go, against a plain calculation
+        let mut h = History::new();
+        for k in 0..5 {
+            h.ensure(k, "x", Color32::WHITE, false);
+        }
+        let (mut seed, mut all) = (7u32, Vec::new());
+        for i in 0..=MAX_SAMPLES {
+            let mut row = Vec::new();
+            for k in 0..5u64 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let lost = i / 5000 % 7 == 3 || k == 4 && i < 90_000;
+                if !lost && seed >> 28 != 0 {
+                    row.push((k, (seed >> 8) as f32 * 1e-4));
+                }
+            }
+            // irregular distance of the samples
+            let t = i as f64 * if i < 100_000 { 0.1 } else { 0.7 };
+            h.push(t, &row);
+            all.push((t, row));
+        }
+        let (end, step) = h.thinned.unwrap();
+        let mut want = std::collections::HashMap::new();
+        for (t, row) in all.iter().filter(|r| r.0 < end) {
+            for (k, v) in row {
+                let e = want.entry(((t / step).floor() as i64, *k)).or_insert((*v, *v));
+                *e = (e.0.min(*v), e.1.max(*v));
+            }
+        }
+        let mut got = std::collections::HashMap::new();
+        for (i, t) in h.times.iter().enumerate().filter(|t| *t.1 < end) {
+            for s in h.series.iter().filter(|s| s.values[i].is_finite()) {
+                let v = s.values[i];
+                let e = got.entry(((t / step).floor() as i64, s.key)).or_insert((v, v));
+                *e = (e.0.min(v), e.1.max(v));
+            }
+        }
+        assert_eq!(want, got);
+        // a loss of the camera is a gap in every curve, before and after
+        for n in 0..(end / 0.7) as usize / 5000 {
+            if n % 7 == 3 {
+                let (a, b) = (all[n * 5000].0, all[n * 5000 + 4999].0);
+                assert!((0..h.times.len()).any(|i| h.times[i] >= a && h.times[i] <= b && h.series.iter().all(|s| s.values[i].is_nan())), "Lücke {n}");
+            }
+        }
+    }
+
+    /// The old part gets its share of the width, although it has fewer samples.
+    #[test]
+    fn thinned_part_is_drawn_by_time() {
+        let mut times: Vec<f64> = (0..1000).map(|i| i as f64 * 1000.0).collect();
+        times.extend((0..9000).map(|i| 1e6 + i as f64));
+        let values: Vec<f32> = (0..times.len()).map(|i| (i % 2) as f32).collect();
+        let p = visible_points(&times, &values, 0.0, 1e9, 500);
+        assert!(p.iter().filter(|i| **i < 1000).count() > 900);
+        assert!(p.windows(2).all(|w| w[0] < w[1]) && p.len() <= 1500);
+        // all at one moment: no crash
+        assert!(!visible_points(&vec![5.0; 4000], &vec![1.0; 4000], 0.0, 9.0, 100).is_empty());
     }
 
     #[test]
