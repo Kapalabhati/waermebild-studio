@@ -66,7 +66,9 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Wärmebild-Studio")
             .with_inner_size(size)
-            .with_min_inner_size(least),
+            .with_min_inner_size(least)
+            // a screenshot may be larger than the screen
+            .with_clamp_size_to_monitor_size(screenshot.is_none()),
         ..Default::default()
     };
     eframe::run_native(

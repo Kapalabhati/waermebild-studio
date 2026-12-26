@@ -270,6 +270,9 @@ pub struct RawWriter {
     pub frames: u64,
     pub started: Instant,
     flushed: Instant,
+    /// time between two pictures and when the next one is due, in ms; 0 = every picture
+    every_ms: f64,
+    next_ms: f64,
     w: usize,
     h: usize,
 }
@@ -284,7 +287,13 @@ impl RawWriter {
         hdr.extend_from_slice(&[0u8; 8]);
         out.write_all(&hdr).map_err(io_text)?;
         out.flush().map_err(io_text)?;
-        Ok(Self { out, path, frames: 0, started: Instant::now(), flushed: Instant::now(), w, h })
+        Ok(Self { out, path, frames: 0, started: Instant::now(), flushed: Instant::now(), every_ms: 0.0, next_ms: 0.0, w, h })
+    }
+
+    /// Time lapse: keep only one picture every `s` seconds, beginning with the first.
+    pub fn every(mut self, s: f32) -> Self {
+        self.every_ms = s as f64 * 1000.0;
+        self
     }
 
     /// `Ok(false)` when the frame size changed (e.g. after rotating); an error when the
@@ -294,6 +303,17 @@ impl RawWriter {
             return Ok(false);
         }
         let t_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.push_at(t_ms, f)
+    }
+
+    fn push_at(&mut self, t_ms: f64, f: &ThermalFrame) -> Result<bool, String> {
+        if self.every_ms > 0.0 {
+            if t_ms < self.next_ms {
+                return Ok(true);
+            }
+            // in step with the beginning, also after a pause
+            self.next_ms = ((t_ms / self.every_ms).floor() + 1.0) * self.every_ms;
+        }
         let mut buf = Vec::with_capacity(8 + f.raw.len() * 2);
         buf.extend_from_slice(&t_ms.to_le_bytes());
         for v in &f.raw {
@@ -962,6 +982,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn time_lapse_keeps_one_picture_per_step() {
+        let dir = std::env::temp_dir().join(format!("wbs_zeitraffer_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = |v: u16| ThermalFrame { w: 64, h: 48, raw: vec![v; 64 * 48] };
+        let times = [3.0, 40.0, 1990.0, 2010.0, 2050.0, 3999.0, 4040.0, 9100.0, 9140.0, 10001.0];
+        for (every, want) in [(0.0, times.to_vec()), (2.0, vec![3.0, 2010.0, 4040.0, 9100.0, 10001.0])] {
+            let p = dir.join(format!("a{every}.tcraw"));
+            let mut w = RawWriter::create(p.clone(), 64, 48).unwrap().every(every);
+            for (i, t) in times.iter().enumerate() {
+                assert_eq!(w.push_at(*t, &pic(19000 + i as u16)), Ok(true));
+            }
+            assert_eq!(w.push(&ThermalFrame { w: 48, h: 64, raw: vec![0; 64 * 48] }), Ok(false), "gedreht, auch zwischen zwei Bildern");
+            assert_eq!(w.frames as usize, want.len());
+            let bytes = w.bytes();
+            w.finish().unwrap();
+            assert_eq!(bytes, std::fs::metadata(&p).unwrap().len());
+            let mut r = RawReader::open(&p).unwrap();
+            let got: Vec<f64> = (0..r.frames).map(|i| { let (t, f) = r.read(i).unwrap(); assert_eq!(times[(f.raw[0] - 19000) as usize], t); t }).collect();
+            assert_eq!(got, want);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn csv_back_to_raw() {
         let lut = crate::thermal::TempLut::build(&crate::thermal::EmissionSettings::default());
         let raw: Vec<u16> = vec![18000, 19000, 20000, 21000];
@@ -1043,6 +1087,8 @@ mod tests {
             frames: 0,
             started: Instant::now(),
             flushed: Instant::now(),
+            every_ms: 0.0,
+            next_ms: 0.0,
             w: 4,
             h: 3,
         };

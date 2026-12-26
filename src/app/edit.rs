@@ -4,6 +4,8 @@ use super::*;
 
 const MAX_STEPS: usize = 100;
 const GRIP: f32 = 9.0;
+const ARROWS: [(egui::Key, f32, f32); 4] =
+    [(egui::Key::ArrowLeft, -1.0, 0.0), (egui::Key::ArrowRight, 1.0, 0.0), (egui::Key::ArrowUp, 0.0, -1.0), (egui::Key::ArrowDown, 0.0, 1.0)];
 
 /// Points of a tool that can be dragged to change its size.
 pub fn handles(s: &Shape) -> Vec<(f32, f32)> {
@@ -51,6 +53,80 @@ pub fn move_handle(s: &Shape, i: usize, p: (f32, f32)) -> Shape {
         }
         s => s,
     }
+}
+
+/// The shape moved by whole steps, but not beyond the border of the picture (`w` × `h` pixels).
+pub fn nudged(s: &Shape, dx: f32, dy: f32, w: f32, h: f32) -> Shape {
+    let (x0, y0, x1, y1) = match *s {
+        Shape::Circle { cx, cy, .. } => (cx, cy, cx, cy), // may stand out, like when dragged
+        _ => s.bbox(),
+    };
+    let by = |d: f32, lo: f32, hi: f32, max: f32| d.clamp((-lo).min(0.0), (max - 1.0 - hi).max(0.0));
+    s.translate(by(dx, x0, x1, w), by(dy, y0, y1, h))
+}
+
+/// Position of the selected tool as numbers (pixels from the upper left corner).
+pub fn position_ui(ui: &mut egui::Ui, s: &mut Shape, w: usize, h: usize) {
+    let (mx, my) = (w as f32 - 1.0, h as f32 - 1.0);
+    let field = |ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32| {
+        // a position between two pixels is only rounded when the field is used
+        let mut n = v.round();
+        if ui.add(egui::DragValue::new(&mut n).speed(0.2).range(lo.ceil()..=hi.max(lo).floor()).max_decimals(0)).changed() {
+            *v = n;
+        }
+    };
+    let name = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(t).small().color(colors().muted));
+    };
+    ui.horizontal(|ui| match s {
+        Shape::Spot { x, y } => {
+            name(ui, tr("Position x, y:"));
+            field(ui, x, 0.0, mx);
+            field(ui, y, 0.0, my);
+            name(ui, tr("3×3-Mittel"));
+        }
+        Shape::Area { x0, y0, x1, y1 } => {
+            name(ui, tr("von x, y:"));
+            field(ui, x0, 0.0, *x1);
+            field(ui, y0, 0.0, *y1);
+            name(ui, tr("bis:"));
+            field(ui, x1, *x0, mx);
+            field(ui, y1, *y0, my);
+        }
+        Shape::Line { x0, y0, x1, y1 } => {
+            name(ui, tr("von x, y:"));
+            field(ui, x0, 0.0, mx);
+            field(ui, y0, 0.0, my);
+            name(ui, tr("bis:"));
+            field(ui, x1, 0.0, mx);
+            field(ui, y1, 0.0, my);
+        }
+        Shape::Circle { cx, cy, r } => {
+            name(ui, tr("Mitte x, y:"));
+            field(ui, cx, 0.0, mx);
+            field(ui, cy, 0.0, my);
+            name(ui, tr("Radius:"));
+            field(ui, r, 1.0, mx.max(my));
+        }
+        Shape::Poly { .. } => {
+            let (x0, y0, x1, y1) = s.bbox();
+            let (mut x, mut y) = (x0, y0);
+            name(ui, tr("links oben x, y:"));
+            field(ui, &mut x, 0.0, mx - (x1 - x0));
+            field(ui, &mut y, 0.0, my - (y1 - y0));
+            if (x, y) != (x0, y0) {
+                *s = nudged(s, x - x0, y - y0, w as f32, h as f32);
+            }
+        }
+        Shape::Delta { .. } => {}
+    });
+}
+
+/// Begins the text of a copied tool on the clipboard; a line of the settings file follows.
+const CLIP: &str = "wbs-werkzeug:";
+
+pub fn clip_text(t: &Tool) -> String {
+    format!("{CLIP}{}", tool_to_text(t, &[]))
 }
 
 /// Tools and emission values at one moment.
@@ -116,7 +192,8 @@ impl ThermoApp {
 
     /// One step per finished change: not while dragging or typing.
     pub(super) fn undo_tick(&mut self, ctx: &egui::Context) {
-        if self.drag.is_none() && !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
+        let busy = |i: &egui::InputState| i.pointer.any_down() || ARROWS.iter().any(|a| i.key_down(a.0));
+        if self.drag.is_none() && !ctx.input(busy) && !ctx.egui_wants_keyboard_input() {
             let s = self.snapshot();
             self.undo.note(s);
         }
@@ -189,6 +266,73 @@ impl ThermoApp {
             let r = Rect::from_center_size(to_screen(h.0, h.1), Vec2::splat(9.0));
             painter.rect_filled(r, 2.0, Color32::WHITE);
             painter.rect_stroke(r, 2.0, Stroke::new(1.5, Color32::BLACK), StrokeKind::Outside);
+        }
+    }
+
+    /// The selected tool as text for the clipboard. A difference belongs to its two tools and
+    /// cannot be copied.
+    pub(super) fn copied_tool(&mut self) -> Option<String> {
+        let t = self.tools.iter().find(|t| Some(t.id) == self.selected_tool)?;
+        if t.is_diff() {
+            self.log(tr("Eine Differenz lässt sich nicht kopieren"));
+            return None;
+        }
+        let text = clip_text(t);
+        let msg = trf!("Messwerkzeug {name} kopiert – einfügen mit Strg+V", name = t.name);
+        self.log(msg);
+        Some(text)
+    }
+
+    /// Adds the tool of a text from `copied_tool`, a little beside the first one. Any other text
+    /// is ignored.
+    pub(super) fn paste_tool(&mut self, text: &str) -> Option<u32> {
+        let saved = tool_from_text(text.trim().strip_prefix(CLIP)?).filter(|t| !t.is_diff())?;
+        if !self.tool_room() {
+            return None;
+        }
+        self.undo_mark();
+        let (w, h) = self.frame_size();
+        let (w, h) = (w as f32, h as f32);
+        let mut shape = saved.shape;
+        clamp_shape(&mut shape, w, h);
+        // the first free place in one of the four directions, so copies never cover each other
+        let free = (1..=30).flat_map(|k| [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)].map(|(x, y)| (x * 8.0 * k as f32, y * 8.0 * k as f32)));
+        let mut places = free.filter(|d| nudged(&shape, d.0, d.1, w, h) == shape.translate(d.0, d.1)).map(|d| shape.translate(d.0, d.1));
+        let place = places.find(|s| !self.tools.iter().any(|t| t.shape == *s)).unwrap_or(shape);
+        let id = self.add_tool(place);
+        let taken: Vec<String> = self.tools.iter().map(|t| t.name.clone()).collect();
+        let t = self.tools.last_mut().unwrap();
+        // „P1“ becomes the next free number, a name of one's own gets one: „Lager 2“
+        let own = saved.name.trim().trim_end_matches(|c: char| c.is_ascii_digit());
+        let auto = own == t.name.trim_end_matches(|c: char| c.is_ascii_digit()) || own.is_empty();
+        let name = if auto { t.name.clone() } else { (1..).map(|n| if n == 1 { saved.name.clone() } else { format!("{} {n}", own.trim_end()) }).find(|n| !taken.contains(n)).unwrap() };
+        *t = Tool { id, name: name.clone(), color: t.color, shape: place, ..saved };
+        self.selected_tool = Some(id);
+        self.log(trf!("Messwerkzeug {name} eingefügt", name = name));
+        Some(id)
+    }
+
+    /// Moves the selected tool with the arrow keys, one pixel or with Shift ten.
+    pub(super) fn arrow_keys(&mut self, ctx: &egui::Context) {
+        let mut by = (0.0, 0.0);
+        ctx.input(|i| {
+            for e in &i.events {
+                let egui::Event::Key { key, pressed: true, modifiers: m, .. } = e else { continue };
+                if m.ctrl || m.alt || m.command {
+                    continue;
+                }
+                if let Some(a) = ARROWS.iter().find(|a| a.0 == *key) {
+                    let step = if m.shift { 10.0 } else { 1.0 };
+                    by = (by.0 + a.1 * step, by.1 + a.2 * step);
+                }
+            }
+        });
+        if by == (0.0, 0.0) || self.drag.is_some() {
+            return;
+        }
+        let (w, h) = self.frame_size();
+        if let Some(t) = self.tools.iter_mut().find(|t| Some(t.id) == self.selected_tool && !t.is_diff()) {
+            t.shape = nudged(&t.shape, by.0, by.1, w as f32, h as f32);
         }
     }
 
@@ -344,6 +488,65 @@ mod tests {
         }
         assert!(app.tools.is_empty() && !app.undo.can_undo());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copied_tools_keep_everything_but_place_and_name() {
+        let (mut app, _cmds, dir) = test_app("kopieren");
+        app.tools.clear();
+        assert!(app.copied_tool().is_none(), "nichts angeklickt");
+        let a = app.add_tool(Shape::Area { x0: 20.0, y0: 30.0, x1: 60.0, y1: 70.0 });
+        let t = &mut app.tools[0];
+        (t.hi_on, t.hi, t.hi_metric, t.hi_wait) = (true, 65.5, Metric::Avg, 5.0);
+        (t.emissivity, t.metrics, t.in_chart) = (Some(0.8), [false, true, true], false);
+        app.selected_tool = Some(a);
+        app.undo.reset(app.snapshot());
+        let text = app.copied_tool().unwrap();
+        let b = app.paste_tool(&text).unwrap();
+        assert_eq!((app.selected_tool, app.tools.len()), (Some(b), 2));
+        let (x, y) = (&app.tools[0], &app.tools[1]);
+        assert_eq!(y.shape, Shape::Area { x0: 28.0, y0: 38.0, x1: 68.0, y1: 78.0 });
+        assert!(x.name != y.name && x.color != y.color && x.id != y.id);
+        assert_eq!(tool_to_text(x, &[]).split(' ').skip(3).take(6).collect::<Vec<_>>(), tool_to_text(y, &[]).split(' ').skip(3).take(6).collect::<Vec<_>>());
+        assert_eq!(y.emissivity, Some(0.8));
+        // again and again: never on top of each other, always inside, names of one's own are numbered
+        app.tools[0].name = "Lager".into();
+        let text = { app.selected_tool = Some(a); app.copied_tool().unwrap() };
+        while app.tools.len() < MAX_TOOLS {
+            app.paste_tool(&text).unwrap();
+        }
+        assert_eq!((app.tools[2].name.as_str(), app.tools[3].name.as_str()), ("Lager 2", "Lager 3"));
+        for (i, t) in app.tools.iter().enumerate() {
+            let (x0, y0, x1, y1) = t.shape.bbox();
+            assert!(x0 >= 0.0 && y0 >= 0.0 && x1 <= 255.0 && y1 <= 191.0 && x1 - x0 == 40.0);
+            assert!(app.tools[..i].iter().all(|o| o.shape != t.shape && o.name != t.name));
+        }
+        assert!(app.paste_tool(&text).is_none() && app.notice.take().unwrap().contains("höchstens 16"));
+        // each copy is one step back
+        app.undo_step(true);
+        assert_eq!(app.tools.len(), MAX_TOOLS - 1);
+        // foreign and damaged texts
+        for t in ["", "Hallo", "wbs-werkzeug:", "wbs-werkzeug:bereich 1,2", &text[..30], "wbs-werkzeug:differenz 1,2 #5ac8ff 100 ja nein 60 nein 5 D1"] {
+            assert!(app.paste_tool(t).is_none(), "{t}");
+        }
+        assert_eq!(app.tools.len(), MAX_TOOLS - 1);
+        // a tool from a larger picture comes into this one
+        assert!(app.paste_tool("wbs-werkzeug:punkt 600,400 #5ac8ff 100 ja nein 60 nein 5 P1").is_some());
+        let (x, y, _, _) = app.tools.last().unwrap().shape.bbox();
+        assert!(x <= 255.0 && y <= 191.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn moving_stops_at_the_border() {
+        let (w, h) = (256.0, 192.0);
+        let l = Shape::Line { x0: 250.0, y0: 5.0, x1: 200.0, y1: 9.0 };
+        assert_eq!(nudged(&l, 1.0, -1.0, w, h), Shape::Line { x0: 251.0, y0: 4.0, x1: 201.0, y1: 8.0 });
+        assert_eq!(nudged(&l, 10.0, -10.0, w, h), Shape::Line { x0: 255.0, y0: 0.0, x1: 205.0, y1: 4.0 }, "Länge bleibt");
+        let c = Shape::Circle { cx: 3.0, cy: 3.0, r: 9.0 };
+        assert_eq!(nudged(&c, -10.0, 1.0, w, h), Shape::Circle { cx: 0.0, cy: 4.0, r: 9.0 });
+        let a = Shape::Area { x0: 0.0, y0: 0.0, x1: 255.0, y1: 191.0 };
+        assert_eq!(nudged(&a, 10.0, -10.0, w, h), a);
     }
 
     #[test]

@@ -119,6 +119,11 @@ impl ThermoApp {
                     if t.lo_on {
                         limits.push(trf!("{what}mindestens {limit}", what = t.watched_text(false), limit = t.fmt(t.lo, u)));
                     }
+                    for (l, over) in limits.iter_mut().zip([true, false].into_iter().filter(|o| if *o { t.hi_on } else { t.lo_on })) {
+                        if t.wait(over) > 0.0 {
+                            *l = trf!("{limit} (Alarm nach {secs} s)", limit = l, secs = fmt_num(t.wait(over), 1));
+                        }
+                    }
                     let state = match alarm::violations(t) {
                         _ if limits.is_empty() => String::new(),
                         [Some(_), Some(_)] => format!("\u{2}{}", tr("über- und unterschritten")),
@@ -157,6 +162,15 @@ impl ThermoApp {
             let from = from.max(self.history.times[0]).min(to - 0.5);
             heading(&mut o, tr("Temperaturverlauf"));
             o.push_str(&chart_svg(&self.history, from, to, u));
+            let origin = self.history_origin();
+            let marks: Vec<Vec<String>> = self
+                .history
+                .marks_in(from, to)
+                .map(|(t, text)| vec![date_time(origin + chrono::Duration::milliseconds((t * 1000.0).round() as i64)), crate::chart::fmt_time(t - self.history.times[0], to - from), text.clone()])
+                .collect();
+            if !marks.is_empty() {
+                table(&mut o, &[tr("Uhrzeit"), tr("Zeit im Verlauf"), tr("Marke")], &marks);
+            }
         }
 
         if !self.alarms.list.is_empty() && !matches!(self.source, Source::Playback(_)) {
@@ -295,6 +309,14 @@ fn chart_svg(hist: &History, from: f64, to: f64, unit: TempUnit) -> String {
         }
         flush(&mut part);
         let _ = write!(legend, "<span style=\"color:{col}\">■</span> {}{} &nbsp; ", esc(&s.name), if s.diff { format!(" [{}, {}]", s.unit(unit), tr("rechte Skala")) } else { String::new() });
+    }
+    let marks: Vec<(f64, String)> = hist.marks_in(from, to).map(|m| (sx(m.0), crate::chart::short_mark(&m.1))).collect();
+    // about 6 points for a letter
+    let rows = crate::chart::label_rows(marks.iter().map(|m| (m.0 as f32, m.1.chars().count() as f32 * 6.0 + 6.0)));
+    for ((x, text), row) in marks.iter().zip(rows) {
+        let right = x + text.chars().count() as f64 * 6.0 > r;
+        let (dx, anchor) = if right { (-3.0, "end") } else { (3.0, "start") };
+        let _ = writeln!(o, "<line x1=\"{x:.1}\" x2=\"{x:.1}\" y1=\"{t}\" y2=\"{b}\" stroke=\"#333\" stroke-dasharray=\"4 3\"/><text x=\"{:.1}\" y=\"{}\" text-anchor=\"{anchor}\">{}</text>", x + dx, t + 11.0 + row as f64 * 12.0, esc(text));
     }
     format!("{o}</svg>\n{legend}</p>\n")
 }

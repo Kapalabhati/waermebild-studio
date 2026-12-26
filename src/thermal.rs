@@ -88,6 +88,18 @@ impl EmissionSettings {
         (-alpha * self.distance_m.max(0.0)).exp().clamp(0.3, 1.0)
     }
 
+    /// Temperature in °C at which this air begins to give off water. Magnus formula over water with
+    /// the constants of the WMO guide, which hold from −45 to +60 °C; `None` outside or without humidity.
+    pub fn dew_point(&self) -> Option<f32> {
+        const B: f32 = 17.62;
+        const C: f32 = 243.12;
+        if !(-45.0..=60.0).contains(&self.ambient_c) || !(0.01..=1.0).contains(&self.humidity) {
+            return None;
+        }
+        let g = self.humidity.ln() + B * self.ambient_c / (C + self.ambient_c);
+        Some(C * g / (B - g))
+    }
+
     /// Correct an apparent (black body) temperature in Kelvin.
     pub fn correct_kelvin(&self, t_app: f32) -> f32 {
         let e = self.emissivity.clamp(0.01, 1.0);
@@ -103,6 +115,63 @@ impl EmissionSettings {
         let wobj = (w - (1.0 - e) * tau * wr - (1.0 - tau) * wa) / (e * tau);
         wobj.max(1.0).powf(0.25)
     }
+
+    /// The emissivity with which an apparent temperature (black body, in Kelvin) becomes the known
+    /// true temperature. The emissivity set at the moment does not matter.
+    pub fn solve_emissivity(&self, t_app: f32, true_c: f32) -> Result<KnownEps, EpsError> {
+        let p4 = |k: f64| k.max(0.0).powi(4);
+        let tau = self.transmission() as f64;
+        let (wr, wa) = (p4(self.reflected_c as f64 + 273.15), p4(self.ambient_c as f64 + 273.15));
+        // radiation of the surface, without the air in between
+        let surface = (p4(t_app as f64) - (1.0 - tau) * wa) / tau;
+        let object = (true_c - self.offset_c) as f64 + 273.15;
+        let solve = |k: f64| (surface - wr) / (p4(k) - wr);
+        // the same if the camera were wrong by one kelvin
+        let camera = ((p4(t_app as f64 + 1.0) - p4(t_app as f64)) / tau / (p4(object) - wr)).abs();
+        let e = solve(object);
+        if !e.is_finite() {
+            return Err(EpsError::TooClose);
+        }
+        // what one kelvin of error changes, in the known temperature or in the one seen
+        let kelvin = ((solve(object + 1.0) - e).abs()).max((solve(object - 1.0) - e).abs()).max(camera);
+        let contrast = (object - self.reflected_c as f64 - 273.15).abs();
+        if contrast < Self::MIN_CONTRAST || !kelvin.is_finite() {
+            return Err(EpsError::TooClose);
+        }
+        // a little above 1 is measuring error
+        if e > 1.0 + kelvin.clamp(0.02, 0.1) {
+            return Err(EpsError::AboveOne);
+        }
+        if e < 0.01 || e < kelvin / 2.0 {
+            return Err(EpsError::NothingOwn);
+        }
+        let eps = e.min(1.0) as f32;
+        Ok(KnownEps { eps, per_kelvin: kelvin as f32, rough: kelvin / e > 0.06 })
+    }
+
+    /// Below this distance (in K) between object and reflected temperature ε is a guess.
+    const MIN_CONTRAST: f64 = 4.0;
+}
+
+/// Emissivity found with a known temperature.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KnownEps {
+    pub eps: f32,
+    /// how much ε changes when one of the two temperatures is wrong by 1 K
+    pub per_kelvin: f32,
+    /// one kelvin already matters a lot
+    pub rough: bool,
+}
+
+/// Why no emissivity can be found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EpsError {
+    /// object about as warm as what it reflects: ε has no effect on the reading
+    TooClose,
+    /// more radiation than a perfect radiator of this temperature has
+    AboveOne,
+    /// nothing but reflection, or the reading lies on the other side of the reflected temperature
+    NothingOwn,
 }
 
 /// Lookup table raw value -> object temperature in °C.
@@ -467,9 +536,64 @@ pub const MATERIALS: &[(&str, f32)] = &[
     (txt("Aluminium, poliert"), 0.05),
 ];
 
+/// Colours for `lo`–`hi` handed out by how often the temperatures occur in the picture: many
+/// colours where there are many pixels, few in between. No step gets more than `MOST` times its
+/// usual share, so that noise on an even surface does not become a pattern.
+pub fn spread_colors(lut: &[Color32], temps: &[f32], lo: f32, hi: f32) -> Vec<Color32> {
+    const MOST: f32 = 6.0;
+    let n = lut.len();
+    let scale = (n - 1) as f32 / (hi - lo).max(0.01);
+    let mut hist = vec![0u32; n];
+    for t in temps.iter().filter(|t| **t >= lo && **t <= hi) {
+        hist[((t - lo) * scale) as usize] += 1;
+    }
+    let sum = hist.iter().sum::<u32>() as f32;
+    if sum == 0.0 {
+        return lut.to_vec();
+    }
+    // share of each step, 1 = as without spreading; what is cut off goes to all of them
+    let share: Vec<f32> = hist.iter().map(|c| (*c as f32 / sum * n as f32).min(MOST)).collect();
+    let rest = 1.0 - share.iter().sum::<f32>() / n as f32;
+    let total = n as f32 - (share[0] + share[n - 1]) / 2.0 - rest;
+    let mut at = 0.0;
+    (0..n)
+        .map(|i| {
+            if i > 0 {
+                at += (share[i - 1] + share[i]) / 2.0 + rest;
+            }
+            lut[((at / total * (n - 1) as f32).round() as usize).min(n - 1)]
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_by_frequency() {
+        let gray: Vec<Color32> = (0..=255).map(|i| Color32::from_gray(i)).collect();
+        let level = |l: &[Color32], t: f32, lo: f32, hi: f32| l[((t - lo) * 255.0 / (hi - lo)) as usize].r() as i32;
+        // a room from 20 to 24 °C and a small very hot spot
+        let mut t: Vec<f32> = (0..10_000).map(|i| 20.0 + i as f32 / 2500.0).collect();
+        t.extend([300.0; 50]);
+        let l = spread_colors(&gray, &t, 20.0, 300.0);
+        let (before, after) = (level(&gray, 24.0, 20.0, 300.0) - level(&gray, 20.0, 20.0, 300.0), level(&l, 24.0, 20.0, 300.0) - level(&l, 20.0, 20.0, 300.0));
+        assert!(before <= 4 && after >= 3 * before, "{before} {after}");
+        // hotter never becomes a lower colour, and both ends stay
+        assert!(l.windows(2).all(|w| w[0].r() <= w[1].r()));
+        assert_eq!((l[0], l[255]), (gray[0], gray[255]));
+        // evenly spread temperatures: nearly as before
+        let even: Vec<f32> = (0..51_200).map(|i| i as f32 / 512.0).collect();
+        assert!(spread_colors(&gray, &even, 0.0, 100.0).iter().zip(&gray).all(|(a, b)| a.r().abs_diff(b.r()) <= 2));
+        // one single temperature, nothing in the range, no numbers
+        let one = spread_colors(&gray, &[50.0; 99], 0.0, 100.0);
+        assert!(one.iter().zip(&gray).all(|(a, b)| a.r().abs_diff(b.r()) <= 8), "{one:?}");
+        for t in [vec![], vec![-5.0, 200.0], vec![f32::NAN; 9]] {
+            assert_eq!(spread_colors(&gray, &t, 0.0, 100.0), gray);
+        }
+        assert_eq!(spread_colors(&gray, &[50.0; 9], 50.0, 50.0).len(), 256);
+    }
 
     fn settings(emissivity: f32, reflected_c: f32, ambient_c: f32, distance_m: f32, humidity: f32) -> EmissionSettings {
         EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c: 0.0 }
@@ -509,6 +633,76 @@ mod tests {
         // everything at one temperature: ε cannot change the reading
         for e in [0.05, 0.5, 0.95] {
             assert!((settings(e, 22.0, 22.0, 3.0, 0.5).correct_kelvin(295.15) - 295.15).abs() < 0.02);
+        }
+    }
+
+    /// Printed table of dew points in °C (guideline for the repair of concrete, part 3), which
+    /// was not calculated with this formula.
+    #[test]
+    fn dew_point_as_in_the_literature() {
+        let dew = |t, h| settings(0.95, 22.0, t, 1.0, h).dew_point();
+        for (t, h, want) in [
+            (10.0, 0.5, 0.02), (10.0, 0.6, 2.53), (10.0, 0.7, 4.79), (10.0, 0.8, 6.79), (10.0, 0.95, 9.31),
+            (20.0, 0.5, 9.30), (20.0, 0.6, 12.00), (20.0, 0.7, 14.40), (20.0, 0.8, 16.46), (20.0, 0.95, 19.18f32),
+        ] {
+            let got = dew(t, h).unwrap();
+            assert!((got - want).abs() < 0.1, "{t} °C, {h}: {got} statt {want}");
+        }
+        // saturated air is at its dew point
+        for t in [-20.0, 0.0, 25.0, 60.0] {
+            assert!((dew(t, 1.0).unwrap() - t).abs() < 0.001);
+        }
+        assert_eq!((dew(20.0, 0.0), dew(80.0, 0.5), dew(-60.0, 0.5), dew(f32::NAN, 0.5), dew(20.0, f32::NAN)), (None, None, None, None, None));
+    }
+
+    #[test]
+    fn emissivity_from_a_known_temperature() {
+        for e in [1.0, 0.95, 0.8, 0.5, 0.1] {
+            for (refl, air, dist, hum) in [(22.0, 22.0, 1.0, 0.5), (60.0, 5.0, 10.0, 0.9), (-10.0, 30.0, 0.0, 0.0)] {
+                let s = settings(e, refl, air, dist, hum);
+                for obj in [-20.0f32, 36.6, 100.0, 400.0] {
+                    let app = apparent_k(obj, &s);
+                    // whatever is set as ε, the answer is the same
+                    let other = EmissionSettings { emissivity: 0.33, ..s };
+                    let r = other.solve_emissivity(app, obj).unwrap();
+                    assert!((r.eps - e).abs() < 0.005, "ε {e}, reflektiert {refl}, {obj} °C: {r:?}");
+                    // the offset is a part of the reading
+                    let shifted = EmissionSettings { offset_c: 3.0, ..s };
+                    assert!((shifted.solve_emissivity(app, obj + 3.0).unwrap().eps - e).abs() < 0.005);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn emissivity_that_cannot_be_found() {
+        let s = settings(0.8, 22.0, 22.0, 1.0, 0.5);
+        // as warm as the surroundings: every ε fits
+        for obj in [18.5, 21.0, 22.0, 25.5] {
+            assert_eq!(s.solve_emissivity(apparent_k(obj, &s), obj), Err(EpsError::TooClose), "{obj}");
+        }
+        // somewhat warmer: works, with a warning; 100 °C is fine
+        let at = |obj: f32| s.solve_emissivity(apparent_k(obj, &s), obj).unwrap();
+        assert!(at(30.0).rough && at(14.0).rough);
+        assert!(!at(60.0).rough && !at(100.0).rough);
+        assert!(at(30.0).per_kelvin > at(60.0).per_kelvin && at(60.0).per_kelvin > at(100.0).per_kelvin);
+        // the error given is the error that really occurs
+        let k = s.solve_emissivity(apparent_k(60.0, &s), 59.0).unwrap().eps - 0.8;
+        let seen = (s.solve_emissivity(apparent_k(60.0, &s) + 1.0, 60.0).unwrap().eps - 0.8).abs();
+        assert!((k.max(seen) - at(60.0).per_kelvin).abs() < 0.002, "{k} {seen}");
+        // bare metal: hardly any radiation of its own, so the camera's error counts
+        let metal = settings(0.1, 22.0, 22.0, 0.0, 0.0);
+        assert!(metal.solve_emissivity(apparent_k(80.0, &metal), 80.0).unwrap().rough);
+        assert!(!metal.solve_emissivity(apparent_k(400.0, &metal), 400.0).unwrap().rough);
+        // brighter than possible, and warmer than the surroundings but seen colder
+        assert_eq!(s.solve_emissivity(273.15 + 80.0, 60.0), Err(EpsError::AboveOne));
+        assert_eq!(s.solve_emissivity(273.15 + 15.0, 60.0), Err(EpsError::NothingOwn));
+        assert_eq!(s.solve_emissivity(273.15 + 22.0, 60.0), Err(EpsError::NothingOwn));
+        // slightly too bright is measuring error
+        let black = settings(1.0, 22.0, 22.0, 0.0, 0.0);
+        assert_eq!(black.solve_emissivity(273.15 + 60.5, 60.0).unwrap().eps, 1.0);
+        for (t, c) in [(f32::NAN, 60.0), (300.0, f32::NAN)] {
+            assert!(s.solve_emissivity(t, c).is_err());
         }
     }
 

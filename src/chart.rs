@@ -48,11 +48,13 @@ impl Series {
 pub struct History {
     pub times: Vec<f64>,
     pub series: Vec<Series>,
+    /// notes at a moment, in the order of time
+    pub marks: Vec<(f64, String)>,
 }
 
 impl History {
     pub fn new() -> Self {
-        Self { times: Vec::new(), series: Vec::new() }
+        Self { times: Vec::new(), series: Vec::new(), marks: Vec::new() }
     }
 
     pub fn ensure(&mut self, key: u64, name: &str, color: Color32, diff: bool) {
@@ -104,11 +106,36 @@ impl History {
             for s in &mut self.series {
                 s.values.drain(0..cut.min(s.values.len()));
             }
+            let first = self.times[0];
+            self.marks.retain(|m| m.0 >= first);
         }
+    }
+
+    /// Notes something at a moment; there is only one mark for each.
+    pub fn mark(&mut self, t: f64, text: &str) {
+        let i = self.marks.partition_point(|m| m.0 < t);
+        match self.marks.get_mut(i).filter(|m| m.0 == t) {
+            Some(m) => m.1 = text.to_string(),
+            None => self.marks.insert(i, (t, text.to_string())),
+        }
+    }
+
+    /// Marks between two times.
+    pub fn marks_in(&self, from: f64, to: f64) -> impl Iterator<Item = &(f64, String)> {
+        self.marks.iter().filter(move |m| m.0 >= from && m.0 <= to)
+    }
+
+    /// Texts of the marks that belong to sample `i`: the first one at or after the mark.
+    pub fn marks_at(&self, i: usize) -> String {
+        let after = if i == 0 { f64::NEG_INFINITY } else { self.times[i - 1] };
+        let upto = if i + 1 == self.times.len() { f64::INFINITY } else { self.times[i] };
+        let v: Vec<&str> = self.marks.iter().filter(|m| m.0 > after && m.0 <= upto).map(|m| m.1.as_str()).collect();
+        v.join(" / ")
     }
 
     pub fn clear(&mut self) {
         self.times.clear();
+        self.marks.clear();
         self.series.retain(|s| !s.gone);
         for s in &mut self.series {
             s.values.clear();
@@ -215,6 +242,29 @@ pub fn visible_points(times: &[f64], values: &[f32], from: f64, to: f64, columns
     out
 }
 
+/// Rows for labels that begin at `x` and have a width, so that they do not cover each other as
+/// long as there is room in three rows.
+pub fn label_rows(labels: impl Iterator<Item = (f32, f32)>) -> Vec<usize> {
+    let mut ends = [f32::MIN; 3];
+    labels
+        .map(|(x, w)| {
+            let r = (0..ends.len()).find(|r| ends[*r] <= x).unwrap_or_else(|| (0..ends.len()).min_by(|a, b| ends[*a].total_cmp(&ends[*b])).unwrap());
+            ends[r] = x + w;
+            r
+        })
+        .collect()
+}
+
+/// Text of a mark for the label in the curve.
+pub fn short_mark(t: &str) -> String {
+    const MAX: usize = 24;
+    if t.chars().count() > MAX {
+        format!("{}…", t.chars().take(MAX - 1).collect::<String>().trim_end())
+    } else {
+        t.to_string()
+    }
+}
+
 /// Shortest time span that can be shown.
 const MIN_SPAN: f64 = 0.5;
 
@@ -247,6 +297,8 @@ pub struct ChartAction {
     pub seek: Option<f64>,
     /// new time range; `Some(None)` = back to the normal view
     pub zoom: Option<Option<(f64, f64)>>,
+    /// time of the mark whose label was clicked
+    pub mark: Option<f64>,
 }
 
 /// Draws the curves between the two times of `range`; `zoomed_in`: the range was chosen by
@@ -347,6 +399,27 @@ pub fn draw_chart(
             painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(2.0, colors().accent));
         }
     }
+    // marks set by the user
+    let font_m = FontId::proportional(11.5);
+    let shown: Vec<_> = hist.marks_in(t_min, t_max).map(|m| (m.0, painter.layout_no_wrap(short_mark(&m.1), font_m.clone(), colors().strong))).collect();
+    let rows = label_rows(shown.iter().map(|m| (x_at(m.0), m.1.size().x + 10.0)));
+    let mut on_label = None;
+    for ((t, g), row) in shown.into_iter().zip(rows) {
+        let x = x_at(t);
+        clip.extend(egui::Shape::dashed_line(&[Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.4, colors().strong), 4.0, 3.0));
+        let size = g.size() + Vec2::new(8.0, 2.0);
+        // beside the line, at the right border on its other side
+        let left = if x + size.x > plot.right() { (x - size.x).max(plot.left()) } else { x };
+        let r = Rect::from_min_size(Pos2::new(left, plot.top() + 1.0 + row as f32 * (size.y + 1.0)), size);
+        clip.rect(r, 3.0, colors().card, Stroke::new(1.0, colors().border), StrokeKind::Inside);
+        clip.galley(r.min + Vec2::new(4.0, 1.0), g, colors().strong);
+        if resp.interact_pointer_pos().or(resp.hover_pos()).is_some_and(|p| r.contains(p)) {
+            on_label = Some(t);
+        }
+    }
+    if on_label.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let time_at = |x: f32| t_min + ((x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64 * (t_max - t_min);
     let everything = (hist.times.first().copied().unwrap_or(0.0).min(t_min), hist.times.last().copied().unwrap_or(0.0).max(t_max));
     if resp.double_clicked() {
@@ -354,6 +427,8 @@ pub fn draw_chart(
     } else if zoomed_in && resp.dragged() {
         let dt = resp.drag_delta().x as f64 / plot.width() as f64 * (t_max - t_min);
         action.zoom = Some(Some(inside((t_min - dt, t_max - dt), everything)));
+    } else if resp.clicked() && on_label.is_some() {
+        action.mark = on_label;
     } else if cursor.is_some() && (resp.clicked() || resp.dragged()) {
         action.seek = resp.interact_pointer_pos().map(|p| time_at(p.x));
     }
@@ -402,6 +477,43 @@ pub fn draw_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_belong_to_one_sample_each() {
+        let mut h = History::new();
+        h.ensure(1, "A", Color32::WHITE, false);
+        for t in 0..5 {
+            h.push(t as f64, &[(1, t as f32)]);
+        }
+        for (t, text) in [(2.5, "c"), (0.0, "a"), (1.2, "b"), (2.7, "d"), (9.0, "nachher"), (-1.0, "vorher")] {
+            h.mark(t, text);
+        }
+        h.mark(1.2, "B");
+        let all: Vec<String> = (0..5).map(|i| h.marks_at(i)).collect();
+        assert_eq!(all, ["vorher / a", "", "B", "c / d", "nachher"]);
+        assert_eq!(h.marks_in(1.0, 2.6).map(|m| m.1.as_str()).collect::<Vec<_>>(), ["B", "c"]);
+        h.clear();
+        assert!(h.marks.is_empty());
+    }
+
+    #[test]
+    fn old_marks_go_with_their_samples() {
+        let mut h = History::new();
+        h.mark(5.0, "alt");
+        h.mark(MAX_SAMPLES as f64 - 5.0, "neu");
+        for t in 0..=MAX_SAMPLES {
+            h.push(t as f64, &[]);
+        }
+        assert_eq!(h.marks.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["neu"]);
+    }
+
+    #[test]
+    fn labels_do_not_cover_each_other() {
+        assert_eq!(label_rows([(0.0, 50.0), (10.0, 50.0), (55.0, 20.0), (58.0, 9.0), (59.0, 9.0), (100.0, 9.0)].into_iter()), [0, 1, 0, 2, 1, 0]);
+        assert_eq!(short_mark("Heizung ein"), "Heizung ein");
+        let long = short_mark("Tür geöffnet, Lüfter an und Licht");
+        assert!(long.starts_with("Tür geöffnet, Lüfter") && long.ends_with('…') && long.chars().count() <= 24, "{long}");
+    }
 
     #[test]
     fn short_peaks_and_gaps_stay_visible() {

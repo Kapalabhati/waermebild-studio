@@ -10,11 +10,15 @@ const KEYS: &[(&str, &str)] = &[
     ("I", txt("Intervall-Fotos starten/stoppen")),
     ("R", txt("Rohdaten-Aufzeichnung starten/stoppen")),
     ("P", txt("Messwert-Protokoll starten/stoppen")),
+    ("M", txt("Marke mit Text im Verlauf setzen")),
     ("1 · 2 · 3 · 4", txt("Auswählen · Punkt · Bereich · Linie")),
+    (txt("Pfeiltasten"), txt("angeklicktes Messwerkzeug um 1 Pixel verschieben, mit Umschalt um 10")),
+    (txt("Strg+C · Strg+V"), txt("angeklicktes Messwerkzeug kopieren · einfügen")),
     (txt("Entf"), txt("angeklicktes Messwerkzeug löschen")),
     (txt("Esc"), txt("zurück zum Auswählen")),
     (txt("Strg+Z · Strg+Y"), txt("rückgängig · wiederherstellen")),
     (txt("Strg+O"), txt("Aufnahme öffnen")),
+    ("F11", txt("Vollbild an/aus, auch mit Esc beenden")),
     ("F1", txt("diese Hilfe")),
 ];
 
@@ -42,6 +46,20 @@ impl ThermoApp {
             })
         };
         let (none, ctrl) = (Modifiers::NONE, Modifiers::COMMAND);
+        // copying and pasting arrive as events of their own, not as keys
+        let (copy, paste) = ctx.input(|i| {
+            let text = i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None });
+            (i.events.contains(&egui::Event::Copy), text)
+        });
+        if copy {
+            if let Some(t) = self.copied_tool() {
+                ctx.copy_text(t);
+            }
+        }
+        if let Some(t) = paste {
+            self.paste_tool(&t);
+        }
+        self.arrow_keys(ctx);
         // with Ctrl first: consume_key ignores additional keys such as Shift
         if hit(ctrl | Modifiers::SHIFT, Key::Z) || hit(ctrl, Key::Y) {
             self.undo_step(false);
@@ -58,6 +76,9 @@ impl ThermoApp {
         if hit(none, Key::F1) {
             self.show_help = !self.show_help;
         }
+        if hit(none, Key::F11) {
+            self.set_full(!self.full);
+        }
         if hit(none, Key::F) {
             self.take_photo();
         }
@@ -72,6 +93,9 @@ impl ThermoApp {
         }
         if hit(none, Key::P) {
             self.toggle_logger();
+        }
+        if hit(none, Key::M) {
+            self.add_mark();
         }
         if hit(none, Key::Space) {
             if let Source::Playback(pb) = &mut self.source {
@@ -94,6 +118,8 @@ impl ThermoApp {
         if self.poly_draft.is_empty() && hit(none, Key::Escape) {
             if self.show_help {
                 self.show_help = false;
+            } else if self.full {
+                self.set_full(false);
             } else {
                 self.mode = ToolMode::Select;
                 self.selected_tool = None;
@@ -171,10 +197,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn events(app: &mut ThermoApp, events: Vec<egui::Event>) -> Vec<egui::OutputCommand> {
+        let ctx = app.egui_ctx.clone();
+        let out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
+            app.shortcuts(&ctx);
+            app.undo_tick(&ctx);
+        });
+        out.platform_output.commands
+    }
+
+    fn key(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers }
+    }
+
+    #[test]
+    fn arrows_move_and_ctrl_c_v_copies() {
+        let (mut app, _cmds, dir) = test_app("tasten_werkzeug");
+        app.tools.clear();
+        let id = app.add_tool(Shape::Spot { x: 100.0, y: 50.0 });
+        app.undo.reset(app.snapshot());
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        events(&mut app, vec![key(Key::ArrowLeft, true, false, none), key(Key::ArrowLeft, false, false, none)]);
+        assert_eq!(app.tools[0].shape, Shape::Spot { x: 100.0, y: 50.0 }, "nichts angeklickt");
+        app.selected_tool = Some(id);
+        // held down: goes on, and is one single step to undo
+        events(&mut app, vec![key(Key::ArrowRight, true, false, none)]);
+        for _ in 0..4 {
+            events(&mut app, vec![key(Key::ArrowRight, true, true, none)]);
+        }
+        events(&mut app, vec![key(Key::ArrowRight, false, false, none)]);
+        assert_eq!(app.tools[0].shape, Shape::Spot { x: 105.0, y: 50.0 });
+        events(&mut app, vec![egui::Event::ModifiersChanged(shift), key(Key::ArrowUp, true, false, shift), key(Key::ArrowUp, false, false, shift), egui::Event::ModifiersChanged(none)]);
+        assert_eq!(app.tools[0].shape, Shape::Spot { x: 105.0, y: 40.0 });
+        app.undo_step(true);
+        assert_eq!(app.tools[0].shape, Shape::Spot { x: 105.0, y: 50.0 });
+        app.undo_step(true);
+        assert_eq!(app.tools[0].shape, Shape::Spot { x: 100.0, y: 50.0 });
+
+        let out = events(&mut app, vec![egui::Event::Copy]);
+        let Some(egui::OutputCommand::CopyText(text)) = out.first() else { panic!("{out:?}") };
+        events(&mut app, vec![egui::Event::Paste(text.clone())]);
+        assert_eq!((app.tools.len(), app.selected_tool), (2, Some(app.tools[1].id)));
+        events(&mut app, vec![egui::Event::Paste("etwas anderes".into())]);
+        assert_eq!(app.tools.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn no_shortcuts_while_typing() {
         let (mut app, _cmds, dir) = test_app("tasten_text");
         let ctx = app.egui_ctx.clone();
+        app.selected_tool = Some(app.tools[0].id);
+        let tools = tool_to_text(&app.tools[0], &app.tools);
+        let copy = app.copied_tool().unwrap();
         let mut text = String::new();
         for _ in 0..2 {
             let _ = ctx.run_ui(Default::default(), |ui| {
@@ -183,6 +258,16 @@ mod tests {
         }
         press(&mut app, Key::Space, Modifiers::NONE);
         assert!(!app.frozen);
+        // the field keeps its focus only while it is drawn
+        let n = app.tools.len();
+        for e in [key(Key::ArrowLeft, true, false, Modifiers::NONE), egui::Event::Copy, egui::Event::Paste(copy)] {
+            let out = ctx.run_ui(egui::RawInput { events: vec![e], ..Default::default() }, |ui| {
+                ui.text_edit_singleline(&mut text).request_focus();
+                app.shortcuts(&ctx);
+            });
+            assert!(out.platform_output.commands.is_empty());
+        }
+        assert_eq!((app.tools.len(), tool_to_text(&app.tools[0], &app.tools)), (n, tools));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.8.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**66 Funktionen: 63 vorhanden, 3 teilweise, 0 offen.**
+**76 Funktionen: 73 vorhanden, 3 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -17,8 +17,11 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Hinweis, wenn keine Bilder mehr kommen | Teilweise | Statuszeile nach 5 s; mit echter Kamera noch nicht geprüft |
 | Demo-Szene ohne Kamera | Vorhanden | `sim.rs` |
 | 8 Farbpaletten | Vorhanden | |
+| Farben nach Häufigkeit verteilen | Vorhanden | nach 0.8.0; ab Werk aus, Messwerte bleiben gleich |
 | Automatischer und fester Temperaturbereich | Vorhanden | |
+| Farbbereich an der Farbskala ziehen | Vorhanden | nach 0.8.0; `scale.rs`, Doppelklick stellt auf automatisch |
 | Isotherme | Vorhanden | über, unter oder zwischen zwei Temperaturen |
+| Taupunkt anzeigen | Vorhanden | nach 0.8.0; Isotherme „Taupunkt“ mit Abstand, Wert im Reiter „Emission“; gegen Tabellenwerte geprüft |
 | Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
 | Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
 | Einheiten °C, °F, K | Vorhanden | auch bei Alarmgrenzen, Isotherme und Emissionswerten; die Fernsteuerungs-Seite nimmt Grenzen in °C an |
@@ -31,6 +34,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Eigene Materialien anlegen | Vorhanden | Reiter „Emission“ |
 | Reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset | Vorhanden | Luftweg als Näherung für 8–14 µm |
 | Emissionsgrad je Messwerkzeug | Vorhanden | „eigenes ε“ in der Werkzeugkarte |
+| Emissionsgrad aus bekannter Temperatur berechnen | Vorhanden | nach 0.8.0; `known.rs`, Reiter „Emission“; meldet zu kleinen Unterschied und unmögliche Angaben; mit echter Kamera noch nicht geprüft |
 | Tests der Berechnung | Vorhanden | unabhängig gerechnetes Strahlungsmodell; Vergleichswerte aus 0.6.0; Anzeige, Verlauf, CSV, Webseite, Bericht und CAN zeigen dieselbe Zahl |
 
 ## Messen
@@ -44,9 +48,12 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Obergrenze von 16 Werkzeugen | Vorhanden | mit Hinweis; gilt auch für die Fernsteuerung |
 | Differenz zwischen zwei Messwerkzeugen (ΔT) | Vorhanden | mit Verlauf, Alarm, CSV und CAN |
 | Größe eines vorhandenen Werkzeugs ändern | Vorhanden | Griffe am angeklickten Werkzeug |
+| Messwerkzeuge kopieren und einfügen | Vorhanden | nach 0.8.0; Strg+C, Strg+V oder Knopf in der Werkzeugkarte |
+| Werkzeuge pixelgenau setzen | Vorhanden | nach 0.8.0; Pfeiltasten und Eingabefelder für die Position |
 | Rückgängig und Wiederherstellen | Vorhanden | 100 Schritte für Messwerkzeuge und Emissionswerte |
 | Alarmgrenzen oben/unten je Werkzeug | Vorhanden | sichtbar im Bild und unter „Ereignisse“ |
 | Alarmgrenze auf Max, Mittel oder Min | Vorhanden | bei Bereichen und Linien, für jede Grenze getrennt; Vorgabe Max |
+| Alarm erst nach einer Wartezeit | Vorhanden | nach 0.8.0; je Grenze 0 bis 3600 s, Vorgabe 0 |
 | Alarmton | Teilweise | umgesetzt, abschaltbar und quittierbar; am Lautsprecher noch nicht geprüft |
 | Alarmprotokoll als Datei | Vorhanden | `alarm.rs`: eine Zeile je Alarm mit Dauer und Spitzenwert |
 | Foto bei Alarm | Vorhanden | höchstens alle 10 Sekunden eines |
@@ -58,6 +65,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Kurven mehrerer Messwerkzeuge gleichzeitig | Vorhanden | bis 400 000 Werte je Kurve |
 | Eigene Skala für Differenzen | Vorhanden | rechts am Verlauf, auch im Messbericht |
 | Zeitfenster, Anhalten, Ablesen mit der Maus | Vorhanden | |
+| Marken mit Text im Verlauf | Vorhanden | nach 0.8.0; `marks.rs`, Knopf 📌 oder Taste M; auch im CSV-Export und Messbericht |
 | Export als CSV | Vorhanden | Millisekunden, deutsches Excel wählbar |
 | In die Kurve hineinzoomen | Vorhanden | Mausrad, Ziehen, Doppelklick; kurze Spitzen bleiben sichtbar |
 | Fortlaufendes Protokoll in eine Datei | Vorhanden | |
@@ -71,6 +79,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Intervall-Fotos | Vorhanden | eigener Ordner je Serie |
 | Video (AVI/MJPEG) mit Messwert-CSV | Vorhanden | Teilung vor 2 GB |
 | Rohdaten-Aufzeichnung | Vorhanden | `.tcraw` |
+| Zeitraffer für Rohdaten | Vorhanden | nach 0.8.0; ein Bild alle 0 bis 3600 s, ab Werk jedes Bild |
 | Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Vorhanden | Begleitdatei `.tcraw.txt`; ältere Aufnahmen bleiben lesbar |
 
 ## Datensicherheit
@@ -111,6 +120,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Funktion | Status | Hinweis |
 |---|---|---|
 | Kurzhinweise an Schaltflächen und im Bild | Vorhanden | |
+| Vollbild mit Bild und großen Werten | Vorhanden | nach 0.8.0; `full.rs`, Knopf 🖥 oder F11, zurück mit Esc |
 | Tastenkürzel | Vorhanden | Übersicht mit F1 |
 | Hilfe im Programm | Vorhanden | F1 oder ❓ |
 | Sprache Deutsch oder Englisch | Vorhanden | ab Version 0.8.0; Reiter „Bild“ → Oberfläche; `lang.rs` |
@@ -119,10 +129,10 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 ## Ideen für später
 
-Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 22 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 12 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
 
-- Emissionsgrad aus bekannter Temperatur berechnen (I-01)
 - Aufzeichnung bei Alarm mit Vorlauf (I-07)
 - Bild vergrößern (I-15)
-- Farbbereich an der Farbskala ziehen (I-02)
-- Taupunkt anzeigen (I-08)
+- Messbericht mit mehreren Bildern (I-12)
+- Übersicht der Aufnahmen (I-18)
+- Alarm bei schneller Änderung (I-10)

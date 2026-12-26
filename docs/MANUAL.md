@@ -77,7 +77,7 @@ seconds, the status bar says so. *Not yet checked with a real camera.*
 | Area | Content |
 |---|---|
 | **Top** | Source, **Disconnect/Connect**, **Search**, **Open** · **Photo**, **Video**, **Interval**, **Raw data**, **Log**, **Stream** · **Analysis** |
-| **Left** | Tools: select, spot, area, line · markers for hottest point, coldest point and image center · freeze · rotate · flip · delete all tools · help |
+| **Left** | Tools: select, spot, area, line · markers for hottest point, coldest point and image center · freeze · rotate · flip · full screen · delete all tools · help |
 | **Middle** | Thermal image and color scale; with opened recordings, the playback controls below |
 | **Right** | Tabs **Measure**, **Image**, **Emissivity**, **Capture** and **CAN** |
 | **Bottom** | Temperature chart, below it the status bar with source, frames per second, emissivity and save location |
@@ -87,6 +87,11 @@ The status bar tells you where the image comes from: **LIVE** (camera), **DEMO**
 
 Rest the mouse on a button to get a short explanation. **F1** opens help and keyboard shortcuts. The language and the light or
 dark theme are in the **Image** tab, see [14.1](#141-language-and-theme).
+
+**Full screen** (*new after version 0.8.0*): **🖥** on the left or **F11** shows only the image and, large beside it, maximum,
+minimum, image center and the main values of the measurement tools, readable from a distance. Values in alarm are red. The
+markers ▲ ▼ ⊕ decide which of the first three appear. Measuring, alarms and recordings go on, messages appear at the top. The
+button **Leave full screen** at the top right, **Esc** or **F11** lead back.
 
 ### 2.1 Small windows
 
@@ -222,6 +227,23 @@ constant deviation. It cannot fix a wrong emissivity, because that error changes
 
 ### 4.6 Determining the emissivity yourself
 
+**With a contact thermometer** (*new after version 0.8.0*):
+
+1. Heat or cool the object evenly, at least 20 K above or below the reflected temperature, and set that temperature in the
+   **Emissivity** tab.
+2. Measure the temperature at one place, put a spot or an area exactly there and click it. Without a selected tool, the image
+   center counts.
+3. **Emissivity** tab, section **ε from a known temperature**: enter the measured value at **True temperature**. The matching
+   emissivity appears next to it at once.
+4. **For the whole image** or **Only for …** applies it, rounded to two decimals.
+
+Below it you see how much a measuring error of 1 K changes the result. If the difference to the surroundings is too small, a
+warning appears. Below 4 K the program does not calculate any more, because then any emissivity fits. “Not possible” is
+explained, too: either the spot radiates more than it can at the temperature entered, or the camera sees almost nothing but
+reflection. *Not yet checked with a real camera.*
+
+**With adhesive tape:**
+
 1. Stick a piece of electrical tape on the object and heat everything evenly, at least 20 °C above room temperature.
 2. Set the reflected temperature.
 3. Place a spot on the tape and switch on **own ε** with 0.95 there. This is the true temperature.
@@ -261,7 +283,8 @@ Everything is in the **Image** tab. None of it changes saved raw data. The secti
 | **Color palette** | Iron | 8 palettes. *White hot* shows shapes well, *Rainbow* and *High contrast* bring out small differences |
 | **Temperature range of the colors** | Automatic | *Fixed* with **from/to** if several images are to be comparable |
 | **Use current range** | – | turns the present range into a fixed one |
-| **Isotherm** | off | colors everything above, below or between two temperatures in one color |
+| **Spread colors by frequency** | off | many colors for frequent temperatures, see below |
+| **Isotherm** | off | colors everything above, below or between two temperatures in one color, or everything up to the **Dew point** |
 | **Smooth the image** | on | only smooths the display |
 | **Noise filter** | Light | averages over time; for fast processes choose *Off* |
 | **Rotation**, **Flip** | 0°, off | also on the left with ⟳ and ⇋ |
@@ -270,6 +293,25 @@ Everything is in the **Image** tab. None of it changes saved raw data. The secti
 
 All temperatures are displayed and entered in the chosen unit, including alarm limits and emissivity values. Differences are in
 K, or in °F if °F is chosen.
+
+![Automatic color range on the left, narrowed to 18 to 32 °C with the grips on the right](images/farbskala.jpg)
+
+**Dragging the color range on the color scale** (*new after version 0.8.0*): The upper grip of the scale next to the image sets
+the upper limit, the lower one the lower limit. Dragging in between moves both. The range is **Fixed** afterwards; a
+double-click on the scale returns to **Automatic**. The smallest span is 1 K. Measured values do not change.
+
+**Spread colors by frequency** (*new after version 0.8.0*) helps when something very hot or cold takes up the whole color range
+and the rest looks uniform: frequent temperatures get many colors, rare ones few. Measured values do not change. Equal color
+steps then no longer mean equal temperature steps; read the color on the color scale. The assignment follows every image anew,
+so turn it off for comparing by color. Photos, videos, report and stream show the same colors.
+
+![Isotherm Dew point: window and can are cold enough for water to condense](images/taupunkt.jpg)
+
+**Dew point** (*new after version 0.8.0*): Water condenses on surfaces that are as cold as the dew point of the air or colder.
+Choose **Dew point** for the isotherm, and these places light up. The field next to it also includes places up to 10 K above
+it. The calculation uses **Air temperature** and **Humidity** from the **Emissivity** tab (Magnus formula, −45 to 60 °C); the
+dew point is shown there, too. Example: 20 °C and 50 % give 9.3 °C. Both values must be measured in the same room. Mold can
+already grow a few degrees above the dew point.
 
 **Freeze** (⏸ on the left or the space bar) only stops the display so that you can measure calmly. Alarms, chart, log, all
 recordings and the CAN output continue with the live image. **Photo**, report and network stream show the frozen image.
@@ -300,6 +342,16 @@ recordings and the CAN output continue with the live image. **Photo**, report an
 2. Dragging moves it, the white handles change its size.
 3. **Right-click**, **Del** or 🗑 in the list deletes it.
 4. **Ctrl+Z** undoes, **Ctrl+Y** redoes. This applies to tools and emissivity values.
+
+*New after version 0.8.0:*
+
+- **Moving by the pixel:** The **arrow keys** move the selected tool by 1 pixel, with **Shift** by 10. It stops at the image
+  border and keeps its size.
+- **Entering the position:** The card of the selected tool shows x and y as numbers, counted from 0 at the top left. A circle
+  also has its radius, a rectangle and a line their second point.
+- **Copying:** **Ctrl+C** and **Ctrl+V** or **📋** in the card. The copy lies a little beside the original and takes over shape,
+  limits, delay, own emissivity and display, but gets its own color and a free name. This also works from one program window to
+  another. A difference cannot be copied.
 
 ### 6.2 Details of a tool
 
@@ -337,6 +389,11 @@ A template remembers all tools, limits and emissivity values.
    - No point may get too **cold**: “Alarm <” with **Min**.
 3. During an alarm the card turns red, and **ALARM** appears at the top of the image.
 
+**Delay** (*new after version 0.8.0*): Below the limits you find **Alarm only after**, separately for each limit switched on,
+from 0 to 3600 s. The alarm only comes when the limit has been exceeded for this long without a break. Short outliers, such as
+a hand in the image, then cause nothing. The default is 0 s: alarm at once. Start, duration and peak in the alarm log count
+from the moment the limit was first exceeded, so they include the delay. If no image arrives for more than 5 s, it starts again.
+
 ### 7.2 What should happen
 
 Under **Measure → Alarms**:
@@ -371,10 +428,19 @@ click on a name above the curves shows or hides it.
 | Double-click or **🔍 ✕** | shows everything again |
 | **0.2 s** (choices 0.1 to 10 s) | time between the values |
 | **⏸** | only pauses the display |
-| **Clear** | deletes the chart data |
+| **📌** or key **M** | sets a mark with text |
+| **Clear** | deletes the chart data and its marks |
 | **CSV export** | saves the whole chart |
 
 Differences have their own scale on the right.
+
+![Chart with four marks and the field for the text](images/marken.jpg)
+
+**Marks** (*new after version 0.8.0*) record when something happened, for example “heating on”. **📌** or **M** sets a mark at
+this moment, or at the image shown if a recording is open. A field for the text appears above the chart; **Enter** or **Done**
+closes it. Clicking the label of a mark opens it again, **🗑** deletes the mark. 200 marks are possible. The **CSV export** has
+them in the last column “Marke” at the next measured value, the report in its drawing and in a table. Log and raw data do not
+contain them: when the chart is gone, so are the marks.
 
 **Export or log?** The **CSV export** saves what has already been measured. The **Log** (at the top or key P) writes to a file
 continuously from now on and is suited to long measurements. **Capture → Temperature log** sets the interval, the default is
@@ -410,7 +476,13 @@ Videos and photos without raw data are only pictures. Emissivity and measurement
 | **Photo: temperature table** | off | one value per pixel as CSV |
 | **Interval** | every 10 s, count 0 | 0 means unlimited |
 | **Video: size** | 3× | with measurements as CSV |
+| **Raw data: time lapse** | 0 s | 0 records every frame, see below |
 | **Log: entry every** | 1 s | for measurements over days, 10 s or more |
+
+**Time lapse for raw data** (*new after version 0.8.0*): **one frame every … s** records a frame only at this interval, the first
+one at once. Everything is in a single file, each frame with its time. With 10 s a day needs about 850 MB, with 60 s about
+140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
+can only be changed before recording. The speeds 60× and 600× help with playback.
 
 ### 9.3 Companion file
 
@@ -483,7 +555,7 @@ in between.
 ![Report window](images/messbericht.jpg)
 
 **Capture → Report …** or in the **Analysis** window. Title, object, name and notes are optional. The result is one HTML file with
-image, measurements, limits, chart and alarms. It opens in any browser without the internet and can be printed there or saved as
+image, measurements, limits, chart with marks and alarms. It opens in any browser without the internet and can be printed there or saved as
 a PDF. The details you enter appear only in the report and are not saved anywhere else.
 
 ### 10.5 Exporting as video or single images
@@ -559,15 +631,17 @@ or rename tools, you must export the DBC file again; the program points this out
 
 1. There should be a clear difference between inside and outside, ideally 10 °C or more.
 2. Material **Plaster**, reflected and air temperature set to room temperature.
-3. Set **Isotherm** to **everything below** and to a temperature slightly below the wall average.
+3. Set **Isotherm** to **everything below** and to a temperature slightly below the wall average. If moisture is the question,
+   choose **Dew point** instead and enter the measured **Air temperature** and **Humidity** in the **Emissivity** tab.
 4. Choose a fixed temperature range so that all rooms are colored the same, then take a photo of each spot.
 
 ### Long measurement overnight
 
 1. Check the free space in the **Capture** tab. Raw data needs almost 9 GB per hour.
-2. Usually **Interval photos** every 60 s with raw data and the **Log** every 10 s are enough.
+2. Usually raw data with a **time lapse** of 60 s (*new after version 0.8.0*) or **Interval photos** every
+   60 s with raw data, plus the **Log** every 10 s are enough.
 3. Turn off sleep mode in Windows.
-4. The next day, drag the interval folder into the window.
+4. The next day, drag the raw data file or the interval folder into the window.
 
 ### Comparing two identical parts
 
@@ -621,10 +695,14 @@ Overlays in the thermal image have dark boxes in both themes so that they are re
 |---|---|
 | Space | freeze on/off; with opened recordings play/pause |
 | F · V · I · R · P | photo · video · interval photos · raw data · log |
+| M | set a mark with text in the chart |
 | 1 · 2 · 3 · 4 | select · spot · area · line |
+| Arrow keys | move the selected tool by 1 pixel, with Shift by 10 |
+| Ctrl+C · Ctrl+V | copy · paste the selected tool |
 | Del · Esc | delete the selected tool · back to selecting |
 | Ctrl+Z · Ctrl+Y | undo · redo |
 | Ctrl+O · F1 | open recording · help |
+| F11 | full screen on and off, Esc also leaves it |
 
 The shortcuts are off while you type in an input field.
 
@@ -645,6 +723,7 @@ The shortcuts are off while you type in an input field.
 | Numbers in Excel in one column or as text | switch **CSV for German Excel** and save again |
 | No further tool possible | 16 are in use: delete one |
 | No alarm at a spot that is too cold | choose **Min** instead of Max for “Alarm <” |
+| Alarm comes with every short outlier | set **Alarm only after** to a few seconds, see [7.1](#71-setting-a-limit) |
 | Alarm sound is annoying | **Measure → Alarms → Mute**, or untick **Sound** |
 | Recording ends on its own | read the red bar: drive full or removed |
 | “The images have different sizes” | rotate both recordings the same way |
@@ -706,7 +785,8 @@ The file names are German in both languages.
 
 **Temperature table `.csv`** – one row per image row, values in °C after all corrections.
 
-**Chart/log `.csv`** – date/time to the millisecond, elapsed milliseconds, one column per measured value.
+**Chart/log `.csv`** – date/time to the millisecond, elapsed milliseconds, one column per measured value. The CSV export
+adds “Marke” (mark) if marks are set.
 
 **Building it yourself:** see the [README](../README.md#selbst-bauen) (in German).
 
@@ -717,6 +797,7 @@ The file names are German in both languages.
 | Term | Meaning |
 |---|---|
 | **DBC** | file that explains the CAN messages to a measurement system |
+| **Dew point** | temperature at which water condenses from the air |
 | **Emissivity ε** | how well a surface radiates heat, 0 to 1 |
 | **Histogram** | bar chart showing how often each temperature occurs |
 | **Isotherm** | temperature range highlighted in color in the image |

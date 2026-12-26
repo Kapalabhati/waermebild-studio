@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 const QUIET: Duration = Duration::from_secs(1);
 /// Not more than one alarm photo in this time.
 const PHOTO_GAP: Duration = Duration::from_secs(10);
+/// A longer pause without pictures ends the waiting time before an alarm.
+const GAP: Duration = Duration::from_secs(5);
 const SOUND_EVERY: Duration = Duration::from_secs(3);
 /// The file is written again this often while an alarm lasts (duration and peak).
 const SAVE_EVERY: Duration = Duration::from_secs(20);
@@ -67,12 +69,24 @@ impl Alarm {
     }
 }
 
+/// A limit is exceeded, but not yet long enough for an alarm.
+struct Pending {
+    tool: u32,
+    over: bool,
+    metric: Option<Metric>,
+    began: chrono::DateTime<chrono::Local>,
+    since: Instant,
+    last: Instant,
+    peak: f32,
+}
+
 pub struct Alarms {
     pub sound: bool,
     pub photo: bool,
     pub log: bool,
     /// newest last
     pub list: Vec<Alarm>,
+    pending: Vec<Pending>,
     /// file of the running source, and the entry it starts with
     pub file: Option<PathBuf>,
     first: usize,
@@ -91,6 +105,7 @@ impl Default for Alarms {
             photo: false,
             log: false,
             list: Vec::new(),
+            pending: Vec::new(),
             file: None,
             first: 0,
             dirty: false,
@@ -108,6 +123,10 @@ impl Alarms {
         self.list.iter().filter(|a| a.ended.is_none()).count()
     }
 
+    pub fn is_open(&self, tool: u32, over: bool) -> bool {
+        self.list.iter().any(|a| a.ended.is_none() && a.tool == tool && a.over == over)
+    }
+
     fn loud(&self) -> bool {
         self.sound && self.list.iter().any(|a| a.ended.is_none() && !a.ack)
     }
@@ -118,6 +137,22 @@ impl Alarms {
         }
         play_sound(false);
     }
+}
+
+/// Below the limits of a tool: how long they must be exceeded.
+pub fn wait_ui(ui: &mut egui::Ui, t: &mut Tool) {
+    if !t.hi_on && !t.lo_on {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr("Alarm erst nach:")).small().color(colors().muted)).on_hover_text(tr("So lange muss die Grenze ohne Unterbrechung überschritten sein. Bei 0 s kommt der Alarm sofort."));
+        for (on, sign, wait) in [(t.hi_on, "> ", &mut t.hi_wait), (t.lo_on, "< ", &mut t.lo_wait)] {
+            if on {
+                let dv = egui::DragValue::new(wait).speed(0.5).range(0.0..=MAX_WAIT).prefix(sign).suffix(" s");
+                ui.add(dv.custom_formatter(|n, _| fmt_num((n * 10.0).round() as f32 / 10.0, if (n * 10.0).round() % 10.0 == 0.0 { 0 } else { 1 })).custom_parser(|s| parse_number(s.trim().trim_end_matches('s'))));
+            }
+        }
+    });
 }
 
 /// The limits a tool exceeds right now, above and below: (limit, value). Both at once are
@@ -169,11 +204,26 @@ impl ThermoApp {
             Source::Playback(pb) => pb.name.to_string(),
             Source::None => String::new(),
         };
-        let began = self.picture_time();
+        let time = self.picture_time();
+        let pending = std::mem::take(&mut self.alarms.pending);
         for (t, over) in self.tools.iter().flat_map(|t| [(t, true), (t, false)]) {
             let Some((limit, value)) = violations(t)[!over as usize] else { continue };
-            if self.alarms.list.iter().any(|a| a.ended.is_none() && a.tool == t.id && a.over == over) {
+            if self.alarms.is_open(t.id, over) {
                 continue;
+            }
+            let (mut began, mut since, mut peak) = (time, now, value);
+            if t.wait(over) > 0.0 {
+                // goes on only without a gap: a reading within the limits is not noted below, and
+                // after a lost camera or a jump back nobody knows what happened in between
+                let p = pending.iter().find(|p| p.tool == t.id && p.over == over && p.metric == t.limit_metric(over));
+                if let Some(p) = p.filter(|p| now >= p.last && !(live && now - p.last > GAP)) {
+                    (began, since) = (p.began, p.since);
+                    peak = if over { p.peak.max(value) } else { p.peak.min(value) };
+                }
+                if (now - since).as_secs_f32() < t.wait(over) {
+                    self.alarms.pending.push(Pending { tool: t.id, over, metric: t.limit_metric(over), began, since, last: now, peak });
+                    continue;
+                }
             }
             let a = Alarm {
                 tool: t.id,
@@ -181,18 +231,18 @@ impl ThermoApp {
                 over,
                 metric: t.limit_metric(over),
                 limit,
-                peak: value,
+                peak,
                 diff: t.is_diff(),
                 began,
-                began_at: now,
+                began_at: since,
                 last_out: now,
-                seconds: 0.0,
+                seconds: (now - since).as_secs_f64(),
                 ended: None,
                 source: source.clone(),
                 photo: String::new(),
                 ack: false,
             };
-            msgs.push(trf!("⚠ Alarm {name}: {value} ({limit})", name = a.name, value = a.fmt(a.peak, self.unit), limit = a.limit_text(self.unit)));
+            msgs.push(trf!("⚠ Alarm {name}: {value} ({limit})", name = a.name, value = a.fmt(value, self.unit), limit = a.limit_text(self.unit)));
             started.push(a);
         }
         let fresh = started.len();
@@ -352,6 +402,7 @@ impl ThermoApp {
 
     /// The source ends: close running alarms and the file.
     pub(super) fn end_alarms(&mut self) {
+        self.alarms.pending.clear();
         if self.alarms.open() > 0 {
             self.alarms.dirty = true;
             self.alarms.silence();
@@ -756,6 +807,68 @@ mod tests {
         for part in [";1,0;Wand;über;50,00;70,00;", ";3,0;Wand;Min unter;10,00;2,00;", ";0,0;Wand;Mittel unter;10,00;8,00;"] {
             assert!(text.contains(part), "{part} fehlt: {text}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Short spikes are ignored; begin, duration and peak include the waiting time.
+    #[test]
+    fn alarm_only_after_the_waiting_time() {
+        let (mut app, dir) = alarm_app("wartezeit");
+        app.alarms.log = true;
+        app.tools[0].hi_wait = 3.0;
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        for (s, v) in [(0.0, 60.0), (1.0, 60.0), (2.9, 60.0), (3.0, 40.0), (3.1, 60.0), (6.0, 90.0), (6.05, 55.0)] {
+            step(&mut app, v, at(s));
+            app.read_tools();
+            app.tools[0].reading = Reading::one(v);
+            assert_eq!(app.alarms.list.len(), 0, "nach {s} s");
+            assert!(!app.tools[0].in_alarm);
+        }
+        assert!(app.alarms.file.is_none() && app.alarms.beeps == 0);
+        step(&mut app, 56.0, at(6.2));
+        assert_eq!((app.alarms.open(), app.alarms.beeps), (1, 1));
+        let a = &app.alarms.list[0];
+        assert!((a.seconds - 3.1).abs() < 0.01 && a.peak == 90.0, "{} s, {}", a.seconds, a.peak);
+        // running: short dips belong to it as before, and the next alarm waits again
+        step(&mut app, 40.0, at(6.7));
+        step(&mut app, 57.0, at(7.1));
+        step(&mut app, 40.0, at(8.2));
+        assert_eq!(app.alarms.open(), 0);
+        assert!((app.alarms.list[0].seconds - 4.0).abs() < 0.01);
+        step(&mut app, 60.0, at(9.0));
+        assert_eq!(app.alarms.list.len(), 1);
+        // no pictures for a while: the time starts again
+        step(&mut app, 60.0, at(20.0));
+        assert_eq!(app.alarms.list.len(), 1);
+        step(&mut app, 60.0, at(23.0));
+        assert_eq!(app.alarms.list.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Both limits wait for themselves, and display and web page follow the alarm.
+    #[test]
+    fn waiting_time_in_the_display() {
+        let (mut app, dir) = area_app("wartezeit_anzeige");
+        let ctx = app.egui_ctx.clone();
+        app.noise_filter = 0;
+        let r = { app.incoming(picture()); app.process(&ctx); app.tools[0].reading };
+        app.alarms.list.clear();
+        let t = &mut app.tools[0];
+        (t.hi, t.hi_wait) = (r.max - 1.0, 5.0);
+        (t.lo_on, t.lo, t.lo_metric) = (true, r.min + 1.0, Metric::Min);
+        app.read_tools();
+        assert_eq!(app.tools[0].sides, [false, true], "nur die Grenze ohne Wartezeit");
+        let t0 = Instant::now();
+        app.alarm_tick(t0);
+        assert_eq!((app.alarms.open(), app.alarms.list[0].over), (1, false));
+        let text = app.tools[0].alarm_text(TempUnit::Celsius);
+        assert!(text.contains("unter") && !text.contains("über"), "{text}");
+        app.alarm_tick(t0 + Duration::from_secs(3));
+        app.alarm_tick(t0 + Duration::from_secs(5));
+        app.read_tools();
+        assert_eq!((app.alarms.open(), app.tools[0].sides), (2, [true, true]));
+        assert!(app.tools[0].alarm_text(TempUnit::Celsius).contains("über"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

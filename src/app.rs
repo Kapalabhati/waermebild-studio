@@ -25,15 +25,21 @@ mod alarm;
 mod compare;
 mod edit;
 mod export;
+mod full;
 mod help;
+mod known;
+mod marks;
 mod report;
+mod scale;
 mod session;
 
 use alarm::Alarms;
 use compare::Compare;
 use edit::Undo;
 use export::{Export, ExportForm};
+use marks::MarkEdit;
 use report::ReportForm;
+use scale::ScaleDrag;
 use session::Offer;
 
 use std::path::PathBuf;
@@ -291,7 +297,12 @@ struct Tool {
     lo_on: bool,
     lo: f32,
     lo_metric: Metric,
+    /// seconds the upper or the lower limit must be exceeded before there is an alarm
+    hi_wait: f32,
+    lo_wait: f32,
     in_alarm: bool,
+    /// limits in alarm right now, upper and lower
+    sides: [bool; 2],
     /// own emissivity instead of the one for the whole picture
     emissivity: Option<f32>,
     reading: Reading,
@@ -358,10 +369,18 @@ impl Tool {
         self.limit_metric(over).map(|m| format!("{} ", m.name())).unwrap_or_default()
     }
 
-    /// Limits exceeded right now, e.g. „Mittel über 50,0 °C“.
+    fn wait(&self, over: bool) -> f32 {
+        if over {
+            self.hi_wait
+        } else {
+            self.lo_wait
+        }
+    }
+
+    /// Limits in alarm right now, e.g. „Mittel über 50,0 °C“.
     fn alarm_text(&self, u: TempUnit) -> String {
         let v = alarm::violations(self);
-        let parts = [true, false].into_iter().zip(v).filter_map(|(over, v)| Some(limit_text(self.limit_metric(over), over, &self.fmt(v?.0, u))));
+        let parts = [true, false].into_iter().zip(v).zip(self.sides).filter(|p| p.1).map(|p| p.0).filter_map(|(over, v)| Some(limit_text(self.limit_metric(over), over, &self.fmt(v?.0, u))));
         parts.collect::<Vec<_>>().join(", ")
     }
 
@@ -502,6 +521,8 @@ struct Outage {
 const RETRY_EVERY: Duration = Duration::from_secs(3);
 /// Tools allowed at the same time.
 const MAX_TOOLS: usize = 16;
+/// Longest time a limit may be exceeded before there is an alarm, in s.
+const MAX_WAIT: f32 = 3600.0;
 /// Recordings stop cleanly before the drive is completely full …
 const DISK_STOP: u64 = 200 << 20;
 /// … and a warning comes earlier.
@@ -519,11 +540,17 @@ enum IsoMode {
     Above,
     Below,
     Between,
+    /// at or below the dew point of the air
+    Dew,
 }
 
 impl IsoMode {
-    const ALL: [(IsoMode, &'static str, &'static str); 3] =
-        [(IsoMode::Above, "über", txt("alles über")), (IsoMode::Below, "unter", txt("alles unter")), (IsoMode::Between, "zwischen", txt("zwischen"))];
+    const ALL: [(IsoMode, &'static str, &'static str); 4] = [
+        (IsoMode::Above, "über", txt("alles über")),
+        (IsoMode::Below, "unter", txt("alles unter")),
+        (IsoMode::Between, "zwischen", txt("zwischen")),
+        (IsoMode::Dew, "taupunkt", txt("Taupunkt")),
+    ];
 
     fn key(&self) -> &'static str {
         Self::ALL.iter().find(|m| m.0 == *self).unwrap().1
@@ -536,7 +563,7 @@ impl IsoMode {
     fn hit(&self, from: f32, to: f32, t: f32) -> bool {
         match self {
             IsoMode::Above => t >= from,
-            IsoMode::Below => t <= to,
+            IsoMode::Below | IsoMode::Dew => t <= to,
             IsoMode::Between => t >= from.min(to) && t <= to.max(from),
         }
     }
@@ -554,6 +581,7 @@ struct Live {
     temps: Vec<f32>,
     stats: FrameStats,
     colors: Vec<Color32>,
+    lut: Vec<Color32>,
     range: (f32, f32),
 }
 
@@ -590,6 +618,10 @@ pub struct ThermoApp {
 
     palette: Palette,
     pal_lut: Vec<Color32>,
+    /// colours by frequency instead of evenly over the range
+    spread: bool,
+    /// colours from `cur_lo` to `cur_hi` for the picture on display
+    view_lut: Vec<Color32>,
     pal_for: Palette,
     range_mode: RangeMode,
     man_lo: f32,
@@ -608,6 +640,8 @@ pub struct ThermoApp {
     iso_mode: IsoMode,
     iso_above: f32,
     iso_to: f32,
+    /// distance above the dew point that is still marked, in K
+    iso_margin: f32,
     iso_color: Color32,
     unit: TempUnit,
 
@@ -616,6 +650,8 @@ pub struct ThermoApp {
     material: Option<String>,
     lut: TempLut,
     luts: LutCache,
+    /// temperature measured by other means, for finding ε
+    known_c: f32,
 
     tools: Vec<Tool>,
     next_tool_id: u32,
@@ -626,6 +662,7 @@ pub struct ThermoApp {
     area_long: bool,
     poly_draft: Vec<(f32, f32)>,
     drag: Option<Drag>,
+    scale_drag: Option<ScaleDrag>,
     selected_tool: Option<u32>,
     delta_pick: (Option<u32>, Option<u32>),
     undo: Undo,
@@ -648,7 +685,10 @@ pub struct ThermoApp {
     raw_settled: bool,
     chart_zoom: Option<(f64, f64)>,
 
+    /// only picture and values, in full screen
+    full: bool,
     history: History,
+    mark_edit: MarkEdit,
     t0: Instant,
     t_offset: f64,
     sample_every: f64,
@@ -675,6 +715,8 @@ pub struct ThermoApp {
     raw_rec: Option<RawWriter>,
     logger: Option<(CsvLogger, Columns)>,
     log_every: f32,
+    /// time lapse of the raw recording in s; 0 = every picture
+    raw_every: f32,
     last_log: Option<Instant>,
 
     events: VecDeque<String>,
@@ -788,6 +830,8 @@ impl ThermoApp {
             in_still: false,
             palette: Palette::Iron,
             pal_lut: Palette::Iron.lut(),
+            spread: false,
+            view_lut: Palette::Iron.lut(),
             pal_for: Palette::Iron,
             range_mode: RangeMode::Auto,
             man_lo: 15.0,
@@ -806,10 +850,12 @@ impl ThermoApp {
             iso_mode: IsoMode::Above,
             iso_above: 50.0,
             iso_to: 60.0,
+            iso_margin: 0.0,
             iso_color: Color32::from_rgb(0, 255, 120),
             unit: TempUnit::Celsius,
             lut: TempLut::build(&emission),
             luts: LutCache::default(),
+            known_c: 60.0,
             emission,
             material: None,
             tools: Vec::new(),
@@ -821,6 +867,7 @@ impl ThermoApp {
             area_long: false,
             poly_draft: Vec::new(),
             drag: None,
+            scale_drag: None,
             selected_tool: None,
             delta_pick: (None, None),
             undo: Undo::default(),
@@ -840,7 +887,9 @@ impl ThermoApp {
             raw_began: chrono::Local::now(),
             raw_settled: false,
             chart_zoom: None,
+            full: false,
             history: History::new(),
+            mark_edit: MarkEdit::default(),
             t0: Instant::now(),
             t_offset: 0.0,
             sample_every: 0.2,
@@ -874,6 +923,7 @@ impl ThermoApp {
             raw_rec: None,
             logger: None,
             log_every: 1.0,
+            raw_every: 0.0,
             last_log: None,
             events: VecDeque::new(),
             tab: Tab::Measure,
@@ -968,6 +1018,18 @@ impl ThermoApp {
                 app.report.open = what == "bericht";
                 app.show_analysis = what == "auswertung";
                 app.show_compare = what == "vergleich";
+                app.spread = what == "farben";
+                app.full = what == "vollbild";
+                if what == "marken" {
+                    // WBS_MARKS=<seconds=text;…>
+                    let list = std::env::var("WBS_MARKS").unwrap_or_default();
+                    for (t, text) in list.split(';').filter_map(|m| m.split_once('=')) {
+                        if let Ok(t) = t.parse() {
+                            app.history.mark(t, text);
+                            app.edit_mark(t);
+                        }
+                    }
+                }
                 app.reset_ask = what == "ruecksetzen";
                 if what == "alarm" {
                     for id in app.tools.iter().map(|t| t.id).filter(|id| *id != p2).collect::<Vec<_>>() {
@@ -1076,6 +1138,7 @@ impl ThermoApp {
         l.put("bereich_von", self.man_lo);
         l.put("bereich_bis", self.man_hi);
         l.put("weichzeichnen", yes_no(self.smooth_view));
+        l.put("farben_nach_haeufigkeit", yes_no(self.spread));
         l.put("rauschfilter", self.noise_filter);
         l.put("drehung", self.rotation);
         l.put("spiegeln_h", yes_no(self.flip_h));
@@ -1087,6 +1150,7 @@ impl ThermoApp {
         l.put("isotherme_art", self.iso_mode.key());
         l.put("isotherme_ab", self.iso_above);
         l.put("isotherme_bis", self.iso_to);
+        l.put("isotherme_abstand", self.iso_margin);
         l.put("isotherme_farbe", hex(self.iso_color));
         l.put("einheit", self.unit.label());
         l.put("alarm_ton", yes_no(self.alarms.sound));
@@ -1110,6 +1174,7 @@ impl ThermoApp {
         l.put("video_groesse", self.video_scale);
         l.put("video_messwerte", yes_no(self.video_with_csv));
         l.put("protokoll_alle", self.log_every);
+        l.put("rohdaten_alle", self.raw_every);
         l.put("stream_port", self.stream_port);
         l.put("stream_netzwerk", yes_no(self.stream_network));
         l.put("stream_bilder", self.stream_fps);
@@ -1161,6 +1226,7 @@ impl ThermoApp {
         v.num("bereich_von", &mut self.man_lo, -300.0, 5000.0);
         v.num("bereich_bis", &mut self.man_hi, -300.0, 5000.0);
         v.flag("weichzeichnen", &mut self.smooth_view);
+        v.flag("farben_nach_haeufigkeit", &mut self.spread);
         v.num("rauschfilter", &mut self.noise_filter, 0, 3);
         v.num("drehung", &mut self.rotation, 0, 3);
         v.flag("spiegeln_h", &mut self.flip_h);
@@ -1172,6 +1238,7 @@ impl ThermoApp {
         v.read("isotherme_art", &mut self.iso_mode, IsoMode::from_key);
         v.num("isotherme_ab", &mut self.iso_above, -300.0, 5000.0);
         v.num("isotherme_bis", &mut self.iso_to, -300.0, 5000.0);
+        v.num("isotherme_abstand", &mut self.iso_margin, 0.0, 10.0);
         v.read("isotherme_farbe", &mut self.iso_color, from_hex);
         v.read("einheit", &mut self.unit, |t| {
             [TempUnit::Celsius, TempUnit::Fahrenheit, TempUnit::Kelvin].into_iter().find(|u| u.label() == t)
@@ -1200,6 +1267,7 @@ impl ThermoApp {
         v.one_of("video_groesse", &mut self.video_scale, &[1, 2, 3, 4]);
         v.flag("video_messwerte", &mut self.video_with_csv);
         v.num("protokoll_alle", &mut self.log_every, 0.0, 3600.0);
+        v.num("rohdaten_alle", &mut self.raw_every, 0.0, 3600.0);
         v.num("stream_port", &mut self.stream_port, 1024, 65535);
         v.flag("stream_netzwerk", &mut self.stream_network);
         v.one_of("stream_bilder", &mut self.stream_fps, &[2.0, 5.0, 10.0, 15.0, 25.0]);
@@ -1415,7 +1483,10 @@ impl ThermoApp {
             lo_on: false,
             lo: 5.0,
             lo_metric: Metric::Max,
+            hi_wait: 0.0,
+            lo_wait: 0.0,
             in_alarm: false,
+            sides: [false; 2],
             emissivity: None,
             reading: Reading::default(),
         });
@@ -1708,7 +1779,9 @@ impl ThermoApp {
         let step = (n / 5000).max(1);
         let lut = TempLut::build(&self.emission);
         let mut hist = std::mem::replace(&mut self.history, History::new());
+        let marks = std::mem::take(&mut hist.marks);
         hist.clear();
+        hist.marks = marks; // the times are those of the recording
         for t in &self.tools {
             for (k, name, col, _, _) in tool_series(t, &t.reading) {
                 hist.ensure(k, &name, col, t.is_diff());
@@ -2000,11 +2073,13 @@ impl ThermoApp {
         }
         let (lo, hi) = (self.cur_lo, self.cur_hi);
         let scale = 255.0 / (hi - lo).max(0.01);
+        self.view_lut = if self.spread { crate::thermal::spread_colors(&self.pal_lut, &self.temps, lo, hi) } else { self.pal_lut.clone() };
+        let (iso_from, iso_to) = self.iso_limits();
         self.colors.clear();
         for &t in &self.temps {
             let idx = ((t - lo) * scale).clamp(0.0, 255.0) as usize;
-            let mut c = self.pal_lut[idx];
-            if self.iso_on && self.iso_mode.hit(self.iso_above, self.iso_to, t) {
+            let mut c = self.view_lut[idx];
+            if self.iso_on && self.iso_mode.hit(iso_from, iso_to, t) {
                 c = self.iso_color;
             }
             self.colors.push(c);
@@ -2043,6 +2118,7 @@ impl ThermoApp {
             temps: std::mem::take(&mut self.temps),
             stats: self.stats,
             colors: std::mem::take(&mut self.colors),
+            lut: std::mem::take(&mut self.view_lut),
             range: (self.cur_lo, self.cur_hi),
         };
         self.in_still = true;
@@ -2060,6 +2136,7 @@ impl ThermoApp {
         self.temps = l.temps;
         self.stats = l.stats;
         self.colors = l.colors;
+        self.view_lut = l.lut;
         (self.cur_lo, self.cur_hi) = l.range;
         self.read_tools();
     }
@@ -2069,7 +2146,9 @@ impl ThermoApp {
         let readings = measure_tools(&self.tools, f, &self.emission, &self.temps, &mut self.luts);
         for (t, r) in self.tools.iter_mut().zip(readings) {
             t.reading = r;
-            t.in_alarm = alarm::violations(t).iter().any(Option::is_some);
+            let v = alarm::violations(t);
+            t.sides = [true, false].map(|over| v[!over as usize].is_some() && (t.wait(over) <= 0.0 || self.alarms.is_open(t.id, over)));
+            t.in_alarm = t.sides.contains(&true);
         }
     }
 
@@ -2287,7 +2366,7 @@ impl ThermoApp {
             }
         }
         let scale_info = self.cap_scale.then(|| ColorScale {
-            lut: &self.pal_lut,
+            lut: &self.view_lut,
             lo: u.from_c(self.cur_lo),
             hi: u.from_c(self.cur_hi),
             unit: u.label(),
@@ -2304,12 +2383,28 @@ impl ThermoApp {
         annotate(base, px, &Annotations { labels, scale: scale_info, info })
     }
 
+    /// Limits of the isotherm; without a dew point nothing is marked.
+    fn iso_limits(&self) -> (f32, f32) {
+        match self.iso_mode {
+            IsoMode::Dew => (self.iso_above, self.emission.dew_point().map_or(f32::NEG_INFINITY, |d| d + self.iso_margin)),
+            _ => (self.iso_above, self.iso_to),
+        }
+    }
+
+    /// „11,1 °C“, or why there is none.
+    fn dew_text(&self) -> String {
+        self.emission.dew_point().map_or_else(|| tr("nicht bestimmbar (Luft −45 bis 60 °C, Feuchte ab 1 %)").into(), |d| fmt_t(d, self.unit))
+    }
+
     fn iso_text(&self) -> String {
-        let (a, b) = (fmt_t(self.iso_above, self.unit), fmt_t(self.iso_to, self.unit));
+        let (a, b) = self.iso_limits();
+        let (a, b) = (fmt_t(a, self.unit), fmt_t(b, self.unit));
         match self.iso_mode {
             IsoMode::Above => trf!("ab {a}", a = a),
             IsoMode::Below => trf!("bis {b}", b = b),
             IsoMode::Between => trf!("{a} bis {b}", a = a, b = b),
+            IsoMode::Dew if self.emission.dew_point().is_none() => tr("Taupunkt").into(),
+            IsoMode::Dew => trf!("bis {b} (Taupunkt)", b = b),
         }
     }
 
@@ -3064,6 +3159,12 @@ impl ThermoApp {
         }
     }
 
+    /// Bytes per second of a raw recording: about 98 KB per picture at 25 pictures per second,
+    /// fewer with a time lapse.
+    fn raw_rate(&self) -> f64 {
+        98_312.0 / f64::max(self.raw_every as f64, 1.0 / 25.0)
+    }
+
     fn toggle_raw(&mut self) {
         if self.raw_rec.is_some() {
             self.stop_raw_recording(tr("gestoppt"));
@@ -3077,7 +3178,7 @@ impl ThermoApp {
         let path = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohdaten"), &[".tcraw", ".tcraw.txt"])));
         match RawWriter::create(path.clone(), w, h) {
             Ok(r) => {
-                self.raw_rec = Some(r);
+                self.raw_rec = Some(r.every(self.raw_every));
                 self.raw_settled = false;
                 self.raw_began = chrono::Local::now();
                 self.write_sidecar(&path, self.raw_began);
@@ -3161,6 +3262,11 @@ impl ThermoApp {
             let name = names.iter().find(|n| n.0 == s.key).map_or(&s.name, |n| &n.1);
             header.push(st.text(&format!("{name} [{}]", s.unit(self.unit))));
         }
+        // only with marks, so that tables without them look as always
+        let marks = !self.history.marks.is_empty();
+        if marks {
+            header.push("Marke".to_string());
+        }
         match CsvLogger::create(path.clone(), &header, &st) {
             Ok(mut l) => {
                 let t_first = self.history.times.first().copied().unwrap_or(0.0);
@@ -3174,6 +3280,12 @@ impl ThermoApp {
                     ];
                     for s in self.history.series.iter().filter(|s| !s.gone) {
                         row.push(s.values.get(i).map(|v| st.num(s.conv(self.unit, *v), 2)).unwrap_or_default());
+                    }
+                    if marks {
+                        row.push(match self.history.marks_at(i) {
+                            m if m.is_empty() => m,
+                            m => st.text(&m),
+                        });
                     }
                     if let Err(e) = l.row(&row, &st) {
                         return self.alert(trf!("Export abgebrochen: {e}", e = e));
@@ -3385,8 +3497,11 @@ impl ThermoApp {
     /// `columns`: 1, or 2 where the window is too low for all tools below each other.
     fn tool_bar(&mut self, ui: &mut egui::Ui, columns: usize) {
         ui.add_space(6.0);
+        if columns == 1 {
+            ui.spacing_mut().item_spacing.y = 3.0;
+        }
         let mut first = 0;
-        for (n, group) in [4, 3, 3, 2].into_iter().enumerate() {
+        for (n, group) in [4, 3, 4, 2].into_iter().enumerate() {
             if n > 0 {
                 ui.add_space(if columns == 1 { 8.0 } else { 2.0 });
                 ui.separator();
@@ -3449,6 +3564,11 @@ impl ThermoApp {
                 }
             }
             10 => {
+                if ui.add(small("🖥", 17.0)).on_hover_text(tr("Vollbild nur mit Bild und Messwerten (F11)")).clicked() {
+                    self.set_full(true);
+                }
+            }
+            11 => {
                 if ui.add(small("🗑", 17.0)).on_hover_text(tr("Alle Messwerkzeuge löschen")).clicked() {
                     let ids: Vec<u32> = self.tools.iter().map(|t| t.id).collect();
                     for id in ids {
@@ -3826,6 +3946,7 @@ impl ThermoApp {
             cx = r.right() + 6.0;
         }
         let mode_hint = match self.mode {
+            ToolMode::Select if self.full => "",
             ToolMode::Select => tr("Werkzeug ziehen zum Verschieben · angeklicktes Werkzeug an den Griffen ändern · Rechtsklick löscht"),
             ToolMode::Spot => tr("Klicken, um einen Messpunkt zu setzen"),
             ToolMode::Area => match self.area_kind {
@@ -3844,43 +3965,16 @@ impl ThermoApp {
         let room = area.right() - img_rect.left() - 16.0;
         let hint = painter.layout(mode_hint.to_string(), FontId::proportional(12.0), Color32::from_white_alpha(200), room.max(80.0));
         let top = img_rect.bottom() - 11.0 - hint.size().y;
-        galley_box(&painter, Pos2::new(img_rect.left() + 8.0, top), hint, Color32::from_white_alpha(200));
+        if !mode_hint.is_empty() {
+            galley_box(&painter, Pos2::new(img_rect.left() + 8.0, top), hint, Color32::from_white_alpha(200));
+        }
 
         // ---- colour scale
         let bar = Rect::from_min_max(
             Pos2::new(avail.max.x - bar_w + 14.0, img_rect.top() + 22.0),
             Pos2::new(avail.max.x - bar_w + 34.0, img_rect.bottom() - 36.0),
         );
-        let p = ui.painter();
-        let n = 128;
-        for i in 0..n {
-            let f0 = i as f32 / n as f32;
-            let f1 = (i + 1) as f32 / n as f32;
-            let r = Rect::from_min_max(
-                Pos2::new(bar.left(), bar.bottom() - f1 * bar.height()),
-                Pos2::new(bar.right(), bar.bottom() - f0 * bar.height() + 0.5),
-            );
-            let mut c = self.pal_lut[(f0 * 255.0) as usize];
-            if self.iso_on && self.iso_mode.hit(self.iso_above, self.iso_to, self.cur_lo + f0 * (self.cur_hi - self.cur_lo)) {
-                c = self.iso_color;
-            }
-            p.rect_filled(r, 0.0, c);
-        }
-        p.rect_stroke(bar, 2.0, Stroke::new(1.0, colors().border), StrokeKind::Outside);
-        let small = FontId::proportional(12.0);
-        p.text(Pos2::new(bar.center().x, bar.top() - 4.0), Align2::CENTER_BOTTOM, fmt_num(self.unit.from_c(self.cur_hi), 1), small.clone(), colors().strong);
-        p.text(Pos2::new(bar.center().x, bar.bottom() + 4.0), Align2::CENTER_TOP, fmt_num(self.unit.from_c(self.cur_lo), 1), small.clone(), colors().strong);
-        for k in 1..4 {
-            let f = k as f32 / 4.0;
-            let y = bar.bottom() - f * bar.height();
-            p.line_segment([Pos2::new(bar.right(), y), Pos2::new(bar.right() + 4.0, y)], Stroke::new(1.0, colors().muted));
-            let v = self.cur_lo + f * (self.cur_hi - self.cur_lo);
-            p.text(Pos2::new(bar.right() + 6.0, y), Align2::LEFT_CENTER, fmt_num(self.unit.from_c(v), 1), small.clone(), colors().muted);
-        }
-        p.text(Pos2::new(bar.center().x, bar.bottom() + 20.0), Align2::CENTER_TOP, self.unit.label(), small.clone(), colors().muted);
-        if self.range_mode == RangeMode::Manual {
-            p.text(Pos2::new(bar.center().x, bar.top() - 20.0), Align2::CENTER_BOTTOM, tr("fest"), small, colors().accent);
-        }
+        self.scale_ui(ui, bar);
 
         // ---- playback controls
         if pb_h > 0.0 {
@@ -3912,7 +4006,7 @@ impl ThermoApp {
                         ui.label(trf!("{pos} / {total}  ·  Bild {n}/{count}", pos = fmt_dur((pb.pos_ms / 1000.0) as u64), total = fmt_dur((pb.store.duration_ms() / 1000.0) as u64), n = pb.index + 1, count = pb.store.frames()));
                         let sp = |s: f32| format!("{}×", fmt_num(s, if s < 1.0 { 2 } else { 0 }));
                         egui::ComboBox::from_id_salt("speed").width(60.0).selected_text(sp(pb.speed)).show_ui(ui, |ui| {
-                            for s in [0.25f32, 0.5, 1.0, 2.0, 4.0, 10.0] {
+                            for s in [0.25f32, 0.5, 1.0, 2.0, 4.0, 10.0, 60.0, 600.0] {
                                 ui.selectable_value(&mut pb.speed, s, sp(s));
                             }
                         });
@@ -3982,6 +4076,8 @@ impl ThermoApp {
         let names: Vec<(u32, String)> = self.tools.iter().map(|t| (t.id, t.name.clone())).collect();
         let name_of = |id: u32| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()).unwrap_or("?");
         let picture_e = self.emission.emissivity;
+        let (fw, fh) = self.frame_size();
+        let mut copy: Option<u32> = None;
         for t in &mut self.tools {
             let sel = selected == Some(t.id);
             let fill = if t.in_alarm {
@@ -4010,11 +4106,15 @@ impl ThermoApp {
                             if ui.small_button("🗑").on_hover_text(tr("Löschen")).clicked() {
                                 remove = Some(t.id);
                             }
+                            if sel && !t.is_diff() && ui.small_button("📋").on_hover_text(tr("Kopie anlegen (auch Strg+C, Strg+V)")).clicked() {
+                                copy = Some(t.id);
+                            }
                             let v = tool_value(t);
                             ui.label(RichText::new(t.fmt(v, u)).size(18.0).strong().color(if t.in_alarm { colors().error } else { colors().strong }));
                         });
                     });
                     match t.shape {
+                        Shape::Spot { .. } if sel => {}
                         Shape::Spot { x, y } => {
                             ui.label(RichText::new(trf!("Position {x} / {y}  ·  3×3-Mittel", x = x as i32, y = y as i32)).color(colors().muted).small());
                         }
@@ -4041,6 +4141,9 @@ impl ThermoApp {
                             });
                         }
                     }
+                    if sel {
+                        edit::position_ui(ui, &mut t.shape, fw, fh);
+                    }
                     let diff = t.is_diff();
                     if !t.shape.single() {
                         ui.horizontal(|ui| {
@@ -4064,6 +4167,7 @@ impl ThermoApp {
                                 });
                             });
                         }
+                        alarm::wait_ui(ui, t);
                         return;
                     }
                     ui.horizontal(|ui| {
@@ -4081,11 +4185,16 @@ impl ThermoApp {
                         ui.add_enabled(t.lo_on, if diff { diff_dv(&mut t.lo, u) } else { temp_dv(&mut t.lo, u) });
                         own_eps_value(ui, &mut t.emissivity);
                     });
+                    alarm::wait_ui(ui, t);
                 });
             ui.add_space(4.0);
         }
         if let Some(id) = select {
             self.selected_tool = Some(id);
+        }
+        if let Some(t) = copy.and_then(|id| self.tools.iter().find(|t| t.id == id)) {
+            let text = edit::clip_text(t);
+            self.paste_tool(&text);
         }
         if let Some(id) = remove {
             self.remove_tool(id);
@@ -4151,6 +4260,7 @@ impl ThermoApp {
             self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
             self.range_mode = RangeMode::Manual;
         }
+        ui.checkbox(&mut self.spread, tr("Farben nach Häufigkeit verteilen")).on_hover_text(tr("Viele Farben für häufige Temperaturen, wenige für seltene. Kleine Unterschiede bleiben sichtbar, auch neben etwas sehr Heißem. Messwerte ändern sich nicht."));
         section(ui, tr("Isotherme (Hervorhebung)"));
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.iso_on, "");
@@ -4162,17 +4272,25 @@ impl ThermoApp {
                         ui.selectable_value(&mut self.iso_mode, m, tr(name));
                     }
                 });
-            if self.iso_mode != IsoMode::Below {
+            if self.iso_mode == IsoMode::Dew {
+                ui.label("+");
+                ui.add(diff_dv(&mut self.iso_margin, self.unit).range(0.0..=10.0)).on_hover_text(tr("Auch markieren, was bis zu diesem Abstand über dem Taupunkt liegt"));
+            }
+            if matches!(self.iso_mode, IsoMode::Above | IsoMode::Between) {
                 ui.add(temp_dv(&mut self.iso_above, self.unit));
             }
             if self.iso_mode == IsoMode::Between {
                 ui.label(tr("und"));
             }
-            if self.iso_mode != IsoMode::Above {
+            if matches!(self.iso_mode, IsoMode::Below | IsoMode::Between) {
                 ui.add(temp_dv(&mut self.iso_to, self.unit));
             }
             ui.color_edit_button_srgba(&mut self.iso_color);
         });
+        if self.iso_mode == IsoMode::Dew {
+            let t = trf!("Taupunkt {dew} bei {air} und {percent} % Luftfeuchte. Beides steht im Reiter „Emission“.", dew = self.dew_text(), air = fmt_t(self.emission.ambient_c, self.unit), percent = fmt_num(self.emission.humidity * 100.0, 0));
+            ui.label(RichText::new(t).small().color(colors().muted));
+        }
         section(ui, tr("Darstellung"));
         ui.checkbox(&mut self.smooth_view, tr("Bild weich zeichnen (Interpolation)"));
         ui.horizontal(|ui| {
@@ -4254,6 +4372,7 @@ impl ThermoApp {
         });
         self.own_materials_ui(ui);
         ui.label(RichText::new(tr("Glänzende Metalle spiegeln stark – dort am besten mattes Klebeband aufkleben oder Kreidespray auftragen (ε 0,95) und darauf messen.")).small().color(colors().muted));
+        self.known_ui(ui);
         section(ui, tr("Umgebung"));
         egui::Grid::new("env").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             ui.label(tr("Reflektierte Temperatur"));
@@ -4276,6 +4395,7 @@ impl ThermoApp {
             ui.end_row();
         });
         ui.label(RichText::new(trf!("Geschätzte Luft-Durchlässigkeit: {percent} %", percent = fmt_num(self.emission.transmission() * 100.0, 1))).small().color(colors().muted));
+        ui.label(RichText::new(trf!("Taupunkt der Luft: {dew}", dew = self.dew_text())).small().color(colors().muted));
         ui.add_space(6.0);
         if ui.button(tr("Zurücksetzen (ε 0,95 · 22 °C · 1 m)")).clicked() {
             self.emission = EmissionSettings::default();
@@ -4317,8 +4437,7 @@ impl ThermoApp {
             }
         });
         if let Some(free) = self.disk_free {
-            // about 98 KB per picture at 25 pictures per second
-            let hours = free as f64 / (2.46e6 * 3600.0);
+            let hours = free as f64 / (self.raw_rate() * 3600.0);
             let col = if free < DISK_WARN { colors().error } else { colors().muted };
             let t = trf!("Frei: {free} – reicht für etwa {hours} Stunden Rohdaten", free = fmt_bytes(free), hours = fmt_num(hours as f32, if hours < 10.0 { 1 } else { 0 }));
             ui.label(RichText::new(t).small().color(col));
@@ -4446,6 +4565,13 @@ impl ThermoApp {
         );
 
         section(ui, tr("💾 Rohdaten-Aufzeichnung"));
+        ui.add_enabled_ui(self.raw_rec.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr("Zeitraffer: ein Bild alle"));
+                ui.add(egui::DragValue::new(&mut self.raw_every).speed(0.2).range(0.0..=3600.0).suffix(" s").custom_formatter(|n, _| fmt_num(n as f32, 1)).custom_parser(parse_number))
+                    .on_hover_text(tr("0 zeichnet jedes Bild auf. Mit 10 s passt ein ganzer Tag in etwa 850 MB."));
+            });
+        });
         let rt = if let Some(r) = &self.raw_rec { trf!("⏹ Stoppen ({frames}, {size})", frames = lang::pictures(r.frames), size = fmt_bytes(r.bytes())) } else { tr("💾 Rohdaten aufzeichnen").into() };
         if ui.add(big_button(&rt, self.raw_rec.is_some())).clicked() {
             self.toggle_raw();
@@ -4556,7 +4682,7 @@ impl ThermoApp {
             // beside the buttons at the right, or in rows of their own
             let texts = self.curve_texts();
             let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            curves_fit = buttons_width(ui, &texts) <= ui.available_width() - 330.0;
+            curves_fit = buttons_width(ui, &texts) <= ui.available_width() - 370.0;
             if curves_fit {
                 self.curve_buttons(ui);
             }
@@ -4584,6 +4710,9 @@ impl ThermoApp {
                 {
                     self.chart_paused = !self.chart_paused;
                 }
+                if ui.add_enabled(!self.history.times.is_empty(), egui::Button::new("📌")).on_hover_text(tr("Marke mit Text im Verlauf setzen (M)")).clicked() {
+                    self.add_mark();
+                }
                 egui::ComboBox::from_id_salt("rate")
                     .width(70.0)
                     .selected_text(format!("{} s", fmt_num(self.sample_every as f32, 1)))
@@ -4602,6 +4731,7 @@ impl ThermoApp {
                 ui.horizontal_wrapped(|ui| self.curve_buttons(ui));
             });
         }
+        self.mark_ui(ui);
         let file_curve = matches!(&self.source, Source::Playback(pb) if pb.store.frames() > 1);
         if file_curve {
             self.chart_now = self.history.times.last().copied().unwrap_or(0.0);
@@ -4616,6 +4746,9 @@ impl ThermoApp {
         let act = draw_chart(ui, &self.history, self.chart_range(), self.chart_zoom.is_some(), self.unit, start_label, cursor);
         if let Some(z) = act.zoom {
             self.chart_zoom = z;
+        }
+        if let Some(t) = act.mark {
+            self.edit_mark(t);
         }
         if let Some(t) = act.seek {
             let idx = match &mut self.source {
@@ -4870,7 +5003,7 @@ impl ThermoApp {
                 Pos2::new(inner.left() + i as f32 * bw, inner.bottom() - hh),
                 Pos2::new(inner.left() + (i + 1) as f32 * bw - 1.0, inner.bottom()),
             );
-            p.rect_filled(br, 1.0, self.pal_lut[idx]);
+            p.rect_filled(br, 1.0, self.view_lut[idx]);
         }
         let f = FontId::proportional(11.0);
         p.text(Pos2::new(inner.left(), r.bottom() - 2.0), Align2::LEFT_BOTTOM, fmt_t(st.min, u), f.clone(), colors().muted);
@@ -5019,7 +5152,8 @@ fn from_hex(t: &str) -> Option<Color32> {
 }
 
 /// One line of the settings file: kind (with `@` and its own emissivity), coordinates, colour, shown
-/// values, chart, limits (`ja:mittel` = another value than the maximum counts), name.
+/// values, chart, limits (`ja:mittel` = another value than the maximum counts, `ja:max:5` = alarm
+/// only after 5 s), name.
 fn tool_to_text(t: &Tool, all: &[Tool]) -> String {
     let (kind, xy) = match t.shape {
         Shape::Spot { x, y } => ("punkt", vec![x, y]),
@@ -5031,7 +5165,11 @@ fn tool_to_text(t: &Tool, all: &[Tool]) -> String {
         Shape::Poly { .. } => ("polygon", t.shape.corners().iter().flat_map(|p| [p.0, p.1]).collect()),
     };
     let xy: Vec<String> = xy.iter().map(|v| v.to_string()).collect();
-    let limit = |on: bool, m: Metric| if m == Metric::Max { yes_no(on).to_string() } else { format!("{}:{}", yes_no(on), m.key()) };
+    let limit = |on: bool, m: Metric, wait: f32| match (yes_no(on), m) {
+        (on, m) if wait > 0.0 => format!("{on}:{}:{wait}", m.key()),
+        (on, Metric::Max) => on.to_string(),
+        (on, m) => format!("{on}:{}", m.key()),
+    };
     let m: String = t.metrics.iter().map(|m| if *m { '1' } else { '0' }).collect();
     let line = format!(
         "{kind}{} {} {} {m} {} {} {} {} {} {}",
@@ -5039,9 +5177,9 @@ fn tool_to_text(t: &Tool, all: &[Tool]) -> String {
         xy.join(","),
         hex(t.color),
         yes_no(t.in_chart),
-        limit(t.hi_on, t.hi_metric),
+        limit(t.hi_on, t.hi_metric, t.hi_wait),
         t.hi,
-        limit(t.lo_on, t.lo_metric),
+        limit(t.lo_on, t.lo_metric, t.lo_wait),
         t.lo,
         t.name.trim()
     );
@@ -5056,7 +5194,9 @@ fn tool_from_text(line: &str) -> Option<Tool> {
     }
     let limit = |t: &str| {
         let (on, m) = t.split_once(':').unwrap_or((t, Metric::Max.key()));
-        Some((settings::flag(on)?, Metric::from_key(m)?))
+        let (m, wait) = m.split_once(':').unwrap_or((m, "0"));
+        let wait = wait.parse::<f32>().ok().filter(|w| (0.0..=MAX_WAIT).contains(w))?;
+        Some((settings::flag(on)?, Metric::from_key(m)?, wait))
     };
     let [kind, xy, color, m, chart, hi_on, hi, lo_on, lo, name] = p[..] else { return None };
     let (kind, eps) = match kind.split_once('@') {
@@ -5080,7 +5220,7 @@ fn tool_from_text(line: &str) -> Option<Tool> {
     if m.len() != 3 {
         return None;
     }
-    let ((hi_on, hi_metric), (lo_on, lo_metric)) = (limit(hi_on)?, limit(lo_on)?);
+    let ((hi_on, hi_metric, hi_wait), (lo_on, lo_metric, lo_wait)) = (limit(hi_on)?, limit(lo_on)?);
     Some(Tool {
         id: 0,
         name: name.chars().take(40).collect(),
@@ -5094,7 +5234,10 @@ fn tool_from_text(line: &str) -> Option<Tool> {
         lo_on,
         lo: num(lo, 5000.0)?,
         lo_metric,
+        hi_wait,
+        lo_wait,
         in_alarm: false,
+        sides: [false; 2],
         emissivity: eps,
         reading: Reading::default(),
     })
@@ -5402,19 +5545,9 @@ fn fmt_bytes(b: u64) -> String {
     }
 }
 
-impl eframe::App for ThermoApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        theme::follow(&ctx);
-        self.poll_sources(&ctx);
-        self.export_tick(&ctx);
-        self.process(&ctx);
-        self.disk_tick();
-        self.data_tick();
-        let live = self.show_still();
-        self.upload_picture(&ctx);
-        self.shortcuts(&ctx);
-
+impl ThermoApp {
+    /// Everything around the picture, and the picture itself.
+    fn panels(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(colors().bar).inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.top_bar(ui));
@@ -5450,12 +5583,43 @@ impl eframe::App for ThermoApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(colors().bg).inner_margin(10))
             .show(ui, |ui| self.image_view(ui));
-        if self.show_analysis {
+    }
+}
+
+impl eframe::App for ThermoApp {
+    /// --screenshot: the real mouse must not leave traces in the picture.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.screenshot.is_some() {
+            input.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        theme::follow(&ctx);
+        self.poll_sources(&ctx);
+        self.export_tick(&ctx);
+        self.process(&ctx);
+        self.disk_tick();
+        self.data_tick();
+        let live = self.show_still();
+        self.upload_picture(&ctx);
+        self.shortcuts(&ctx);
+
+        if self.full {
+            self.notice_strip(ui);
+            self.full_ui(ui);
+        } else {
+            self.panels(ui);
+        }
+        if self.show_analysis && !self.full {
             self.analysis_window(&ctx);
         }
         self.csv_import_window(&ctx);
-        self.report_window(&ctx);
-        self.compare_window(&ctx);
+        if !self.full {
+            self.report_window(&ctx);
+            self.compare_window(&ctx);
+        }
         self.help_window(&ctx);
         self.undo_tick(&ctx);
 
@@ -5921,6 +6085,25 @@ mod tests {
         for (t, c) in app.temps.iter().zip(&app.colors) {
             assert_eq!(*c == app.iso_color, (40.0..=50.0).contains(t));
         }
+        // dew point 9.3 °C at 20 °C and 50 %, here with 1 K more
+        (app.iso_mode, app.iso_margin, app.emission.ambient_c, app.emission.humidity) = (Dew, 1.0, 20.0, 0.5);
+        app.process(&app.egui_ctx.clone());
+        let marked = app.temps.iter().zip(&app.colors).filter(|(t, c)| {
+            assert_eq!(**c == app.iso_color, **t <= app.emission.dew_point().unwrap() + 1.0);
+            **c == app.iso_color
+        });
+        assert!((10..app.temps.len() / 2).contains(&marked.count()));
+        assert_eq!(app.iso_text(), "bis 10,3 °C (Taupunkt)");
+        // comes back after a restart, and is known to the remote control
+        let v = Values::parse(&app.settings_text()).unwrap();
+        (app.iso_mode, app.iso_margin) = (Above, 0.0);
+        assert!(app.apply_settings(v).is_empty());
+        assert_eq!((app.iso_mode, app.iso_margin), (Dew, 1.0));
+        assert!(app.remote_state_json().contains("\"iso_art\":\"taupunkt\""));
+        // dry air has none: nothing is marked
+        app.emission.humidity = 0.0;
+        app.process(&app.egui_ctx.clone());
+        assert!(!app.colors.contains(&app.iso_color));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6030,6 +6213,58 @@ mod tests {
     }
 
     #[test]
+    fn colors_by_frequency_change_no_values() {
+        let (mut app, dir) = measuring_app("haeufigkeit");
+        let ctx = app.egui_ctx.clone();
+        let (temps, colors, max) = (app.temps.clone(), app.colors.clone(), app.stats.max);
+        app.process(&ctx);
+        assert!(app.colors == colors && app.view_lut == app.pal_lut, "ab Werk wie bisher");
+        app.spread = true;
+        app.process(&ctx);
+        assert!(app.colors != colors && app.temps == temps && app.stats.max == max);
+        assert_eq!(app.palette.lut(), app.pal_lut);
+        // photo and window use the same colours, with the scale belonging to them
+        let photo = app.render_capture(1, true);
+        app.spread = false;
+        app.process(&ctx);
+        assert!(app.render_capture(1, true) != photo);
+        // behind a still picture the live colours come back
+        app.spread = true;
+        app.process(&ctx);
+        app.set_frozen(true);
+        let mut other = picture();
+        for v in &mut other.raw[..20_000] {
+            *v += 900;
+        }
+        app.incoming(other);
+        app.process(&ctx);
+        let lut = app.view_lut.clone();
+        let live = app.show_still();
+        assert!(app.view_lut != lut);
+        app.back_to_live(live);
+        assert!(app.view_lut == lut);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn time_lapse_of_raw_data() {
+        let (mut app, dir) = measuring_app("zeitraffer");
+        assert!((app.raw_rate() - 2.46e6).abs() < 0.01e6, "ohne Zeitraffer wie bisher");
+        app.raw_every = 3600.0;
+        app.toggle_raw();
+        for _ in 0..5 {
+            app.incoming(picture());
+        }
+        let p = app.raw_rec.as_ref().unwrap().path.clone();
+        assert_eq!(app.raw_rec.as_ref().unwrap().frames, 1, "das erste Bild sofort, dann warten");
+        app.toggle_raw();
+        assert_eq!(RawReader::open(&p).unwrap().frames, 1);
+        app.raw_every = 10.0;
+        assert!((app.raw_rate() * 86_400.0 / 850e6 - 1.0).abs() < 0.01, "so steht es im Hinweis");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn raw_recording_goes_on_behind_a_still_picture() {
         let (mut app, _cmds, dir) = test_app("standbild");
         app.incoming(picture());
@@ -6046,6 +6281,8 @@ mod tests {
         let (mut app, _cmds, dir) = test_app("einstellungen");
         app.palette = Palette::Arctic;
         app.unit = TempUnit::Kelvin;
+        app.spread = true;
+        app.raw_every = 7.5;
         app.emission.emissivity = 0.79;
         app.material = Some("Stahl, oxidiert".into());
         app.rotation = 2;
@@ -6069,7 +6306,7 @@ mod tests {
         assert_eq!(b.tools.last().unwrap().name, "Lager = links ä");
         assert_eq!(b.tools.last().unwrap().shape, app.tools.last().unwrap().shape);
         assert_eq!((b.palette, b.unit, b.can_id_text.as_str()), (Palette::Arctic, TempUnit::Kelvin, "123"));
-        assert!(!b.remote_on);
+        assert!(!b.remote_on && b.spread && b.raw_every == 7.5);
 
         // damaged lines: the rest still counts
         let broken = text.replace("emissionsgrad = 0.79", "emissionsgrad = 7").replace("polygon 10,10", "polygon 10,x");
@@ -6221,6 +6458,19 @@ mod tests {
         let old = tool_from_text("bereich 12,106,76,148 #5ac8ff 100 ja ja 60 nein 5 B1").unwrap();
         assert_eq!((old.hi_on, old.hi_metric, old.lo_metric), (true, Metric::Max, Metric::Max));
         assert!(tool_from_text("bereich 12,106,76,148 #5ac8ff 100 ja ja:median 60 nein 5 B1").is_none());
+        // a delay is an addition that only appears when it is used
+        app.tools[1].hi_wait = 2.5;
+        let line = tool_to_text(&app.tools[1], &app.tools);
+        assert!(line.ends_with(" 010 ja ja:mittel:2.5 45 nein:min 5 Wand"), "{line}");
+        let back = tool_from_text(&line).unwrap();
+        assert_eq!((back.hi_metric, back.hi_wait, back.lo_wait), (Metric::Avg, 2.5, 0.0));
+        app.tools[0].lo_wait = 10.0;
+        assert!(tool_to_text(&app.tools[0], &app.tools).ends_with(" nein 60 nein:max:10 5 Lager"));
+        for wrong in ["ja:max:", "ja:max:-1", "ja:max:99999", "ja:max:NaN", "ja:max:5:5", "ja:5"] {
+            assert!(tool_from_text(&format!("punkt 1,2 #5ac8ff 100 ja {wrong} 60 nein 5 P")).is_none(), "{wrong}");
+        }
+        app.tools[0].lo_wait = 0.0;
+        app.tools[1].hi_wait = 0.0;
         // settings and undo
         app.settings_tick(true);
         let (again, _cmds) = start_app(&dir);

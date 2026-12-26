@@ -487,6 +487,7 @@ const WEB_TEXTS: &[&str] = &[
     txt("alles über"),
     txt("alles unter"),
     txt("zwischen"),
+    txt("Taupunkt"),
     txt("ab"),
     txt("Markierungen"),
     txt("Mitte"),
