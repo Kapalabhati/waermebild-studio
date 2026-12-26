@@ -64,7 +64,7 @@ mit hellem und dunklem Design.
   Luftfeuchte und Offset; eigene Materialien
 - Standbild: nur die Anzeige hält an, Messung, Alarme und Aufnahmen laufen weiter
 - Tastenkürzel und Hilfe im Programm (F1)
-- *neu nach Version 0.8.0:* Taupunkt als Isotherme, Farbbereich an der Farbskala ziehen, Farben nach Häufigkeit,
+- *neu in Version 0.9.0:* Taupunkt als Isotherme, Farbbereich an der Farbskala ziehen, Farben nach Häufigkeit,
   Emissionsgrad aus einer bekannten Temperatur berechnen, Vollbild mit großen Messwerten (F11), Bild mit dem Mausrad
   vergrößern
 
@@ -78,7 +78,7 @@ mit hellem und dunklem Design.
 - Alarme mit Ton, Foto und Protokoll (Beginn, Dauer, Spitzenwert); bei Bereichen und Linien auf Max, Mittel oder Min
 - Temperaturverlauf als Kurve, Export als CSV (Datum/Uhrzeit auf die Millisekunde und
   vergangene Millisekunden), mit dem Mausrad vergrößern; Differenzen mit eigener Skala rechts
-- *neu nach Version 0.8.0:* Marken mit Text im Verlauf, Wartezeit für Alarme, Werkzeuge kopieren und pixelgenau setzen,
+- *neu in Version 0.9.0:* Marken mit Text im Verlauf, Wartezeit für Alarme, Werkzeuge kopieren und pixelgenau setzen,
   Alarm bei schneller Änderung (K je Minute); Verläufe über viele Tage behalten ihren Anfang, ältere Werte werden verdichtet
 
 **Aufnehmen**
@@ -86,7 +86,7 @@ mit hellem und dunklem Design.
 - Bilder werden beschriftet: Messwerte an den Werkzeugen, Farbskala mit Temperaturen,
   Datum/Uhrzeit und Max/Min/Mitte (einzeln abschaltbar)
 - Rohdaten-Aufzeichnung (`.tcraw`) samt Emissionswerten und Messwerkzeugen, Temperatur-Tabelle pro Bild (`.csv`)
-- *neu nach Version 0.8.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden; Rohdaten bei Alarm mit bis zu 60 Sekunden
+- *neu in Version 0.9.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden; Rohdaten bei Alarm mit bis zu 60 Sekunden
   Vorlauf
 - fortlaufendes Temperatur-Protokoll als CSV
 - lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
@@ -132,7 +132,7 @@ mit hellem und dunklem Design.
 - Temperaturverlauf über die ganze Serie oder Aufnahme; Klick in die Kurve springt zum Bild
 - zwei Aufnahmen vergleichen: Differenzbild und Differenz je Messwerkzeug
 - Messbericht als druckbare HTML-Datei, die ohne Internet auskommt
-- *neu nach Version 0.8.0:* Übersicht der Aufnahmen mit Vorschaubildern, Messbericht mit mehreren Bildern,
+- *neu in Version 0.9.0:* Übersicht der Aufnahmen mit Vorschaubildern, Messbericht mit mehreren Bildern,
   viele Aufnahmen auf einmal auswerten (Tabelle mit einer Zeile je Aufnahme), Serien über 2 GB öffnen
 - Aufnahme als Video oder Einzelbilder ausgeben
 - Histogramm und Bereichsanalyse (Maximum, Minimum, Mittelwert, Median, Streuung, Spannweite,
@@ -166,7 +166,8 @@ Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne 
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
 
-> **Bitte auf 0.8.0 aktualisieren:** Bis Version 0.7.1 konnten in kleinen Fenstern Knöpfe verdeckt sein.
+> **Bitte auf 0.9.0 aktualisieren:** Bis Version 0.8.0 fehlten bei stark beschäftigtem Fenster Bilder in Verlauf und
+> Protokoll, und kurze Alarme konnten ausbleiben. Bis Version 0.7.1 konnten in kleinen Fenstern Knöpfe verdeckt sein.
 > In Version 0.7.0 standen im CSV-Protokoll Werte in °F unter einer °C-Überschrift,
 > wenn die Einheit während der Aufzeichnung umgestellt wurde. Außerdem konnte das Programm beim Öffnen größerer Bilder
 > abstürzen. In Version 0.6.0 konnten zusätzlich Spalten verrutschen, wenn während der Aufzeichnung ein Messwerkzeug

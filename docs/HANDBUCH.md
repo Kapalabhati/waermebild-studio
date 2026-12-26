@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.8.0 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.9.0 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
@@ -86,12 +86,12 @@ In der Statuszeile steht, woher das Bild kommt: **LIVE** (Kamera), **DEMO** (ber
 Wer die Maus auf einem Knopf ruhen lässt, bekommt eine kurze Erklärung. **F1** öffnet Hilfe und Tastenkürzel. Sprache sowie
 helles oder dunkles Design stehen im Reiter **Bild**, siehe [14.1](#141-sprache-und-design).
 
-**Vollbild** (*neu nach Version 0.8.0*): **🖥** links oder **F11** zeigt nur das Bild und daneben groß Maximum, Minimum,
+**Vollbild** (*neu in Version 0.9.0*): **🖥** links oder **F11** zeigt nur das Bild und daneben groß Maximum, Minimum,
 Bildmitte und die Hauptwerte der Messwerkzeuge, gut lesbar aus der Ferne. Werte im Alarm sind rot. Welche der ersten drei
 erscheinen, bestimmen die Marken ▲ ▼ ⊕. Messung, Alarme und Aufnahmen laufen weiter, Meldungen erscheinen oben. Der Knopf
 **Vollbild beenden** rechts oben, **Esc** oder **F11** führen zurück.
 
-**Bild vergrößern** (*neu nach Version 0.8.0*): Das **Mausrad** über dem Bild oder die Tasten **+** und **−** vergrößern bis 16-fach; mit
+**Bild vergrößern** (*neu in Version 0.9.0*): Das **Mausrad** über dem Bild oder die Tasten **+** und **−** vergrößern bis 16-fach; mit
 dem Mausrad bleibt die Stelle unter dem Zeiger stehen. Zum Verschieben mit der **mittleren Maustaste** ziehen, beim Auswählen
 (☝) auch mit der linken neben den Werkzeugen. Der Knopf **🔍 … ✕** rechts oben im Bild oder die Taste **0** zeigt wieder alles.
 Messpunkte, Griffe und Marken treffen auch vergrößert genau, ebenso bei gedrehtem oder gespiegeltem Bild. Das Vergrößern ändert
@@ -237,7 +237,7 @@ mit der Temperatur.
 
 ### 4.6 Emissionsgrad selbst bestimmen
 
-**Mit einem Kontaktthermometer** (*neu nach Version 0.8.0*):
+**Mit einem Kontaktthermometer** (*neu in Version 0.9.0*):
 
 1. Das Objekt gleichmäßig erwärmen oder abkühlen, mindestens 20 K über oder unter die reflektierte Temperatur, und diese im
    Reiter **Emission** einstellen.
@@ -307,11 +307,11 @@ Unterschiede stehen in K, bei °F in °F.
 
 ![Links automatischer Farbbereich, rechts mit den Griffen auf 18 bis 32 °C verengt](images/farbskala.jpg)
 
-**Farbbereich an der Farbskala ziehen** (*neu nach Version 0.8.0*): Der obere Griff der Skala neben dem Bild setzt die obere
+**Farbbereich an der Farbskala ziehen** (*neu in Version 0.9.0*): Der obere Griff der Skala neben dem Bild setzt die obere
 Grenze, der untere die untere. Ziehen dazwischen verschiebt beide. Der Bereich ist danach **Fest**; ein Doppelklick auf die
 Skala stellt wieder auf **Automatisch**. Kleinste Spanne ist 1 K. Messwerte ändern sich dadurch nicht.
 
-**Farben nach Häufigkeit verteilen** (*neu nach Version 0.8.0*) hilft, wenn etwas sehr Heißes oder Kaltes im Bild den ganzen
+**Farben nach Häufigkeit verteilen** (*neu in Version 0.9.0*) hilft, wenn etwas sehr Heißes oder Kaltes im Bild den ganzen
 Farbbereich beansprucht und der Rest einfarbig wirkt: Häufige Temperaturen bekommen viele Farben, seltene wenige. Messwerte
 ändern sich nicht. Gleiche Farbabstände bedeuten dann aber keine gleichen Temperaturabstände mehr; abzulesen ist die Farbe an
 der Farbskala. Die Zuordnung richtet sich nach jedem Bild neu, für Vergleiche nach Farbe daher ausschalten. Fotos, Videos,
@@ -319,7 +319,7 @@ Bericht und Stream zeigen dieselben Farben.
 
 ![Isotherme Taupunkt: Fenster und Dose sind kalt genug, dass sich Wasser niederschlägt](images/taupunkt.jpg)
 
-**Taupunkt** (*neu nach Version 0.8.0*): An Flächen, die so kalt sind wie der Taupunkt der Luft oder kälter, schlägt sich
+**Taupunkt** (*neu in Version 0.9.0*): An Flächen, die so kalt sind wie der Taupunkt der Luft oder kälter, schlägt sich
 Wasser nieder. Bei der Isotherme **Taupunkt** wählen; dann leuchten diese Stellen auf. Das Feld daneben bezieht auch Stellen
 ein, die bis zu 10 K darüber liegen. Gerechnet wird mit **Lufttemperatur** und **Luftfeuchte** aus dem Reiter **Emission**
 (Magnus-Formel, −45 bis 60 °C); dort steht auch der Taupunkt. Beispiel: 20 °C und 50 % ergeben 9,3 °C. Beide Werte müssen im
@@ -356,7 +356,7 @@ angehaltene Bild.
 3. **Rechtsklick**, **Entf** oder 🗑 in der Liste löscht es.
 4. **Strg+Z** macht rückgängig, **Strg+Y** stellt wieder her. Das gilt für Werkzeuge und Emissionswerte.
 
-*Neu nach Version 0.8.0:*
+*Neu in Version 0.9.0:*
 
 - **Pixelgenau verschieben:** Die **Pfeiltasten** bewegen das angeklickte Werkzeug um 1 Pixel, mit **Umschalt** um 10. Am
   Bildrand ist Schluss, die Größe bleibt.
@@ -403,7 +403,7 @@ Eine Vorlage merkt sich alle Werkzeuge, Grenzen und Emissionswerte.
    - Keine Stelle darf zu **kalt** werden: „Alarm <“ mit **Min**.
 3. Bei einem Alarm wird die Karte rot, oben im Bild steht **ALARM**.
 
-**Wartezeit** (*neu nach Version 0.8.0*): Unter den Grenzen steht **Alarm erst nach**, für jede eingeschaltete Grenze getrennt
+**Wartezeit** (*neu in Version 0.9.0*): Unter den Grenzen steht **Alarm erst nach**, für jede eingeschaltete Grenze getrennt
 von 0 bis 3600 s. Der Alarm kommt erst, wenn die Grenze so lange ohne Unterbrechung überschritten ist. Kurze Ausreißer, etwa
 eine Hand im Bild, lösen dann nichts aus. Vorgabe ist 0 s: Alarm sofort. Beginn, Dauer und Spitzenwert im Alarmprotokoll
 zählen ab der ersten Überschreitung, also einschließlich der Wartezeit. Kommt länger als 5 s kein Bild, beginnt sie von vorn.
@@ -417,7 +417,7 @@ Unter **Messwerte → Alarme**:
 | **Ton** | an | wiederholt sich alle drei Sekunden, bis der Wert wieder passt oder **Ton aus** gedrückt wird. Ein neuer Alarm ist wieder zu hören. **Ton testen** spielt ihn zur Probe. *Am Lautsprecher noch nicht geprüft* |
 | **Foto** | aus | `alarm_….png` im Speicherort, höchstens alle zehn Sekunden eines |
 | **Protokoll (CSV)** | aus | `alarme_….csv` mit einer Zeile je Alarm: Beginn, Ende, Dauer, Werkzeug, Grenze, Spitzenwert, Quelle und Foto |
-| **Rohdaten mit Vorlauf** | aus | *neu nach Version 0.8.0*: eigene Aufnahme je Alarm, siehe [7.4](#74-rohdaten-mit-vorlauf) |
+| **Rohdaten mit Vorlauf** | aus | *neu in Version 0.9.0*: eigene Aufnahme je Alarm, siehe [7.4](#74-rohdaten-mit-vorlauf) |
 
 - Ein Alarm endet, wenn der Wert eine Sekunde lang wieder innerhalb der Grenzen liegt.
 - Ein laufender Alarm steht sofort im Protokoll. Die Spalte „Grenze“ nennt den Wert, wenn nicht das Maximum zählt, zum Beispiel
@@ -427,7 +427,7 @@ Unter **Messwerte → Alarme**:
 
 ### 7.3 Alarm bei schneller Änderung
 
-*Neu nach Version 0.8.0.* Ein Bauteil, das plötzlich heiß wird, fällt so auf, bevor eine feste Grenze erreicht ist.
+*Neu in Version 0.9.0.* Ein Bauteil, das plötzlich heiß wird, fällt so auf, bevor eine feste Grenze erreicht ist.
 
 1. Das Werkzeug anklicken. In seiner Karte steht **Alarm, wenn der Wert**: **steigt**, **fällt** oder beides ankreuzen.
 2. Die Grenze in K je Minute eintragen, 2 bis 1000. Vorgabe ist 10.
@@ -448,7 +448,7 @@ Alarmprotokoll steht in der Spalte „Grenze“ Anstieg oder Abfall und als Einh
 
 ### 7.4 Rohdaten mit Vorlauf
 
-*Neu nach Version 0.8.0.* **Messwerte → Alarme → Rohdaten mit Vorlauf** speichert jeden Alarm als eigene Aufnahme
+*Neu in Version 0.9.0.* **Messwerte → Alarme → Rohdaten mit Vorlauf** speichert jeden Alarm als eigene Aufnahme
 `alarm_….tcraw`, die schon vor dem Alarm beginnt.
 
 ![Alarm mit laufender Aufzeichnung und den Einstellungen dazu](images/alarm-vorlauf.jpg)
@@ -492,7 +492,7 @@ Namen über den Kurven blendet ihn ein oder aus.
 
 Differenzen haben eine eigene Skala am rechten Rand.
 
-**Lange Messungen** (*neu nach Version 0.8.0*): Der Verlauf behält seinen Anfang. Die letzten 200 000 Werte je Kurve, bei 0,2 s
+**Lange Messungen** (*neu in Version 0.9.0*): Der Verlauf behält seinen Anfang. Die letzten 200 000 Werte je Kurve, bei 0,2 s
 Abstand gut 11 Stunden, bleiben, wie sie gemessen wurden. Ist er doppelt so lang, werden die älteren verdichtet: Von jedem
 Zeitabschnitt bleiben der kleinste und der größte Wert, auf den Abschnitt genau. Spitzen gehen also nicht verloren, was
 dazwischen lag schon. Bei 0,2 s Abstand sind es nach zwei Tagen 4 s je Abschnitt, nach zwei Wochen 32 s. Zeigt die Maus auf einen
@@ -501,7 +501,7 @@ Abschnitts, 0 heißt unverändert. Wer jeden Wert braucht, startet das **Protoko
 
 ![Verlauf mit vier Marken und dem Feld für den Text](images/marken.jpg)
 
-**Marken** (*neu nach Version 0.8.0*) halten fest, wann etwas geschah, zum Beispiel „Heizung ein“. **📌** oder **M** setzt eine
+**Marken** (*neu in Version 0.9.0*) halten fest, wann etwas geschah, zum Beispiel „Heizung ein“. **📌** oder **M** setzt eine
 Marke in diesem Augenblick, bei geöffneten Aufnahmen beim gezeigten Bild. Über dem Verlauf erscheint ein Feld für den Text;
 **Eingabetaste** oder **Fertig** schließt es. Ein Klick auf das Schild einer Marke öffnet es wieder, **🗑** löscht die Marke.
 Möglich sind 200 Marken. Sie stehen im **CSV-Export** in der letzten Spalte „Marke“ beim nächsten Messwert und im Messbericht
@@ -546,7 +546,7 @@ Videos und Fotos ohne Rohdaten sind nur Bilder. Emissionsgrad und Messwerkzeuge 
 | **Rohdaten: Zeitraffer** | 0 s | 0 zeichnet jedes Bild auf, siehe unten |
 | **Protokoll: Eintrag alle** | 1 s | bei Messungen über Tage 10 s oder mehr |
 
-**Zeitraffer für Rohdaten** (*neu nach Version 0.8.0*): **Ein Bild alle … s** nimmt nur in diesem Abstand ein Bild auf, das
+**Zeitraffer für Rohdaten** (*neu in Version 0.9.0*): **Ein Bild alle … s** nimmt nur in diesem Abstand ein Bild auf, das
 erste sofort. Alles liegt in einer einzigen Datei, jedes Bild mit seiner Zeit. Mit 10 s braucht ein Tag etwa 850 MB, mit 60 s
 etwa 140 MB. Was zwischen zwei Bildern geschieht, fehlt in der Datei; Alarme, Verlauf und Protokoll arbeiten weiter mit jedem
 Bild. Der Abstand lässt sich nur vor der Aufnahme ändern. Beim Abspielen helfen die Geschwindigkeiten 60× und 600×.
@@ -580,7 +580,7 @@ aufheben. Fehlt sie, öffnet sich die Aufnahme mit den jetzigen Einstellungen.
 - **`.csv`**: Temperatur-Tabelle. Das Programm fragt nach den Emissionswerten, mit denen sie gespeichert wurde. Wer sie nicht
   kennt, lässt die Vorgaben stehen; angezeigt werden dann genau die Werte der Tabelle.
 
-**Übersicht der Aufnahmen** (*neu nach Version 0.8.0*): **🗂** neben **Öffnen** oder **Aufnahme → Speicherort → Übersicht** zeigt alle
+**Übersicht der Aufnahmen** (*neu in Version 0.9.0*): **🗂** neben **Öffnen** oder **Aufnahme → Speicherort → Übersicht** zeigt alle
 Rohdaten im Speicherort mit einem kleinen Bild, die neuesten zuerst. Dazu stehen Zeit, Größe, Dauer, kleinste und größte
 Temperatur und die Zahl der Alarme. Ein Ordner mit Rohdaten, etwa eine Intervall-Serie, ist ein Eintrag. Das Feld oben sucht im
 Namen, **Neu einlesen** holt inzwischen gespeicherte Dateien dazu. Das Bild stammt aus der Mitte der Aufnahme, bei Serien vom
@@ -599,7 +599,7 @@ Stelle. Emissionswerte, Palette und Werkzeuge lassen sich ändern; Temperaturen 
 Beschädigte Dateien werden so weit wie möglich gelesen. Ein halbes letztes Bild wird weggelassen, unlesbare Dateien einer Serie
 werden übersprungen und unter **Ereignisse** genannt.
 
-**Große Serien** (*neu nach Version 0.8.0*): Bis 2 GB liegt eine Serie im Arbeitsspeicher. Größere lassen sich ebenso öffnen;
+**Große Serien** (*neu in Version 0.9.0*): Bis 2 GB liegt eine Serie im Arbeitsspeicher. Größere lassen sich ebenso öffnen;
 ihre Bilder werden erst beim Anzeigen gelesen. Die Dateien dürfen deshalb nicht verschoben oder gelöscht werden, solange die
 Serie offen ist. Der Verlauf braucht bei Tausenden Fotos nach jeder Änderung an Werkzeugen oder Emissionswerten einige Sekunden.
 
@@ -638,7 +638,7 @@ dazwischen nicht bewegen.
 eine HTML-Datei mit Bild, Messwerten, Grenzen, Verlauf samt Marken und Alarmen. Sie öffnet sich ohne Internet in jedem Browser und
 lässt sich dort drucken oder als PDF sichern. Die Angaben stehen nur im Bericht und werden sonst nirgends gespeichert.
 
-**Mehrere Bilder in einem Bericht** (*neu nach Version 0.8.0*):
+**Mehrere Bilder in einem Bericht** (*neu in Version 0.9.0*):
 
 1. Im Fenster **Messbericht** **➕ Gezeigtes Bild aufnehmen** drücken. Bild, Messwerte, Grenzen und Einstellungen sind damit
    festgehalten.
@@ -659,7 +659,7 @@ wird mit den jetzigen Farben, Werkzeugen und Emissionswerten ausgegeben. Die Uhr
 
 ### 10.6 Viele Aufnahmen auf einmal auswerten
 
-*Neu nach Version 0.8.0.* **Aufnahme → 📊 Viele Aufnahmen auswerten …** misst alle Rohdaten eines Ordners mit denselben
+*Neu in Version 0.9.0.* **Aufnahme → 📊 Viele Aufnahmen auswerten …** misst alle Rohdaten eines Ordners mit denselben
 Messwerkzeugen und zeigt je Aufnahme eine Zeile.
 
 ![Tabelle mit einer Zeile je Aufnahme, zwei Dateien sind nicht lesbar](images/mehrfach.jpg)
@@ -753,7 +753,7 @@ Wer Werkzeuge hinzufügt, löscht oder umbenennt, muss die DBC-Datei neu exporti
 ### Langzeitmessung über Nacht
 
 1. Freien Platz im Reiter **Aufnahme** prüfen. Rohdaten brauchen fast 9 GB je Stunde.
-2. Meist genügen Rohdaten mit **Zeitraffer** 60 s (*neu nach Version 0.8.0*) oder **Intervall-Fotos** alle 60 s
+2. Meist genügen Rohdaten mit **Zeitraffer** 60 s (*neu in Version 0.9.0*) oder **Intervall-Fotos** alle 60 s
    mit Rohdaten, dazu das **Protokoll** alle 10 s.
 3. In Windows den Ruhezustand abschalten.
 4. Am nächsten Tag die Rohdaten-Datei oder den Intervall-Ordner ins Fenster ziehen.
@@ -875,7 +875,7 @@ Nein, sie färbt nur Temperaturen ein. Auch eine Spiegelung kann sie einfärben.
 Ja, nur die Anzeige steht.
 
 **Gehen Messwerte verloren, wenn der PC viel zu tun hat?**
-Nein (*neu nach Version 0.8.0*). Bilder, die inzwischen ankommen, werden nachgeholt und mit ihrer eigenen Zeit gemessen: für
+Nein (*neu in Version 0.9.0*). Bilder, die inzwischen ankommen, werden nachgeholt und mit ihrer eigenen Zeit gemessen: für
 Alarme, Verlauf, Protokoll und Rohdaten. Nur Videos lassen dann Bilder aus, ebenso die Messwert-Datei zum Video.
 
 **Überträgt das Programm Daten ins Internet?**

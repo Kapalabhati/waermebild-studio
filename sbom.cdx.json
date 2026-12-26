@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:3f877f21-9560-41b8-a105-74dfdf8e1297",
+  "serialNumber": "urn:uuid:de869d20-a98f-411f-adcc-474d3171d855",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-26T05:56:57+00:00",
+    "timestamp": "2026-12-26T18:38:37+00:00",
     "tools": [
       {
         "name": "cargo metadata"
@@ -12,10 +12,10 @@
     ],
     "component": {
       "type": "application",
-      "bom-ref": "pkg:cargo/waermebild-studio@0.8.0",
+      "bom-ref": "pkg:cargo/waermebild-studio@0.9.0",
       "name": "waermebild-studio",
-      "version": "0.8.0",
-      "purl": "pkg:cargo/waermebild-studio@0.8.0",
+      "version": "0.9.0",
+      "purl": "pkg:cargo/waermebild-studio@0.9.0",
       "description": "Desktop-Programm für USB-Wärmebildkameras"
     }
   },
@@ -11625,7 +11625,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:cargo/waermebild-studio@0.8.0",
+      "ref": "pkg:cargo/waermebild-studio@0.9.0",
       "dependsOn": [
         "pkg:cargo/ab_glyph@0.2.32",
         "pkg:cargo/chrono@0.4.45",

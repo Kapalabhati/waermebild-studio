@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.8.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.9.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and
@@ -88,12 +88,12 @@ The status bar tells you where the image comes from: **LIVE** (camera), **DEMO**
 Rest the mouse on a button to get a short explanation. **F1** opens help and keyboard shortcuts. The language and the light or
 dark theme are in the **Image** tab, see [14.1](#141-language-and-theme).
 
-**Full screen** (*new after version 0.8.0*): **🖥** on the left or **F11** shows only the image and, large beside it, maximum,
+**Full screen** (*new in version 0.9.0*): **🖥** on the left or **F11** shows only the image and, large beside it, maximum,
 minimum, image center and the main values of the measurement tools, readable from a distance. Values in alarm are red. The
 markers ▲ ▼ ⊕ decide which of the first three appear. Measuring, alarms and recordings go on, messages appear at the top. The
 button **Leave full screen** at the top right, **Esc** or **F11** lead back.
 
-**Enlarging the image** (*new after version 0.8.0*): The **mouse wheel** over the image or the keys **+** and **−** enlarge it up to
+**Enlarging the image** (*new in version 0.9.0*): The **mouse wheel** over the image or the keys **+** and **−** enlarge it up to
 16 times; with the wheel, the place under the pointer stays where it is. To move the image, drag with the **middle mouse
 button**, or when selecting (☝) also with the left one beside the tools. The button **🔍 … ✕** at the top right of the image or
 the key **0** shows everything again. Spots, handles and markers still hit exactly, also when the image is rotated or flipped.
@@ -236,7 +236,7 @@ constant deviation. It cannot fix a wrong emissivity, because that error changes
 
 ### 4.6 Determining the emissivity yourself
 
-**With a contact thermometer** (*new after version 0.8.0*):
+**With a contact thermometer** (*new in version 0.9.0*):
 
 1. Heat or cool the object evenly, at least 20 K above or below the reflected temperature, and set that temperature in the
    **Emissivity** tab.
@@ -305,18 +305,18 @@ K, or in °F if °F is chosen.
 
 ![Automatic color range on the left, narrowed to 18 to 32 °C with the grips on the right](images/farbskala.jpg)
 
-**Dragging the color range on the color scale** (*new after version 0.8.0*): The upper grip of the scale next to the image sets
+**Dragging the color range on the color scale** (*new in version 0.9.0*): The upper grip of the scale next to the image sets
 the upper limit, the lower one the lower limit. Dragging in between moves both. The range is **Fixed** afterwards; a
 double-click on the scale returns to **Automatic**. The smallest span is 1 K. Measured values do not change.
 
-**Spread colors by frequency** (*new after version 0.8.0*) helps when something very hot or cold takes up the whole color range
+**Spread colors by frequency** (*new in version 0.9.0*) helps when something very hot or cold takes up the whole color range
 and the rest looks uniform: frequent temperatures get many colors, rare ones few. Measured values do not change. Equal color
 steps then no longer mean equal temperature steps; read the color on the color scale. The assignment follows every image anew,
 so turn it off for comparing by color. Photos, videos, report and stream show the same colors.
 
 ![Isotherm Dew point: window and can are cold enough for water to condense](images/taupunkt.jpg)
 
-**Dew point** (*new after version 0.8.0*): Water condenses on surfaces that are as cold as the dew point of the air or colder.
+**Dew point** (*new in version 0.9.0*): Water condenses on surfaces that are as cold as the dew point of the air or colder.
 Choose **Dew point** for the isotherm, and these places light up. The field next to it also includes places up to 10 K above
 it. The calculation uses **Air temperature** and **Humidity** from the **Emissivity** tab (Magnus formula, −45 to 60 °C); the
 dew point is shown there, too. Example: 20 °C and 50 % give 9.3 °C. Both values must be measured in the same room. Mold can
@@ -352,7 +352,7 @@ recordings and the CAN output continue with the live image. **Photo**, report an
 3. **Right-click**, **Del** or 🗑 in the list deletes it.
 4. **Ctrl+Z** undoes, **Ctrl+Y** redoes. This applies to tools and emissivity values.
 
-*New after version 0.8.0:*
+*New in version 0.9.0:*
 
 - **Moving by the pixel:** The **arrow keys** move the selected tool by 1 pixel, with **Shift** by 10. It stops at the image
   border and keeps its size.
@@ -399,7 +399,7 @@ A template remembers all tools, limits and emissivity values.
    - No point may get too **cold**: “Alarm <” with **Min**.
 3. During an alarm the card turns red, and **ALARM** appears at the top of the image.
 
-**Delay** (*new after version 0.8.0*): Below the limits you find **Alarm only after**, separately for each limit switched on,
+**Delay** (*new in version 0.9.0*): Below the limits you find **Alarm only after**, separately for each limit switched on,
 from 0 to 3600 s. The alarm only comes when the limit has been exceeded for this long without a break. Short outliers, such as
 a hand in the image, then cause nothing. The default is 0 s: alarm at once. Start, duration and peak in the alarm log count
 from the moment the limit was first exceeded, so they include the delay. If no image arrives for more than 5 s, it starts again.
@@ -413,7 +413,7 @@ Under **Measure → Alarms**:
 | **Sound** | on | repeats every three seconds until the value is all right again or **Mute** is pressed. A new alarm can be heard again. **Test sound** plays it as a trial. *Not yet checked on a loudspeaker* |
 | **Photo** | off | `alarm_….png` in the save location, at most one every ten seconds |
 | **Log (CSV)** | off | `alarme_….csv` with one row per alarm: start, end, duration, tool, limit, peak, source and photo |
-| **Raw data with lead time** | off | *new after version 0.8.0*: a recording of its own for every alarm, see [7.4](#74-raw-data-with-lead-time) |
+| **Raw data with lead time** | off | *new in version 0.9.0*: a recording of its own for every alarm, see [7.4](#74-raw-data-with-lead-time) |
 
 - An alarm ends when the value has been back within the limits for one second.
 - A running alarm is in the log immediately. The “Grenze” (limit) column names the value if it is not the maximum that counts,
@@ -424,7 +424,7 @@ Under **Measure → Alarms**:
 
 ### 7.3 Alarm on fast change
 
-*New after version 0.8.0.* A component that suddenly gets hot is noticed before a fixed limit is reached.
+*New in version 0.9.0.* A component that suddenly gets hot is noticed before a fixed limit is reached.
 
 1. Click the tool. Its card shows **Alarm when the value is**: tick **rising**, **falling** or both.
 2. Enter the limit in K per minute, 2 to 1000. The default is 10.
@@ -445,7 +445,7 @@ log, the “Grenze” (limit) column says “Anstieg” (rise) or “Abfall” (
 
 ### 7.4 Raw data with lead time
 
-*New after version 0.8.0.* **Measure → Alarms → Raw data with lead time** saves every alarm as a recording of its own,
+*New in version 0.9.0.* **Measure → Alarms → Raw data with lead time** saves every alarm as a recording of its own,
 `alarm_….tcraw`, which begins before the alarm.
 
 ![Alarm with a running recording and its settings](images/alarm-vorlauf.jpg)
@@ -490,7 +490,7 @@ click on a name above the curves shows or hides it.
 
 Differences have their own scale on the right.
 
-**Long measurements** (*new after version 0.8.0*): the chart keeps its beginning. The last 200,000 values of each curve, a good
+**Long measurements** (*new in version 0.9.0*): the chart keeps its beginning. The last 200,000 values of each curve, a good
 11 hours at an interval of 0.2 s, stay as they were measured. Once it is twice as long, the older ones are condensed: of every
 time section the lowest and the highest value remain, accurate to that section. So peaks are not lost, but what lay in between
 is. At an interval of 0.2 s, a section is 4 s after two days and 32 s after two weeks. When the pointer is on a condensed value,
@@ -499,7 +499,7 @@ every row, 0 means unchanged. If you need every value, start the **Log**.
 
 ![Chart with four marks and the field for the text](images/marken.jpg)
 
-**Marks** (*new after version 0.8.0*) record when something happened, for example “heating on”. **📌** or **M** sets a mark at
+**Marks** (*new in version 0.9.0*) record when something happened, for example “heating on”. **📌** or **M** sets a mark at
 this moment, or at the image shown if a recording is open. A field for the text appears above the chart; **Enter** or **Done**
 closes it. Clicking the label of a mark opens it again, **🗑** deletes the mark. 200 marks are possible. The **CSV export** has
 them in the last column “Marke” at the next measured value, the report in its drawing and in a table. Log and raw data do not
@@ -543,7 +543,7 @@ Videos and photos without raw data are only pictures. Emissivity and measurement
 | **Raw data: time lapse** | 0 s | 0 records every frame, see below |
 | **Log: entry every** | 1 s | for measurements over days, 10 s or more |
 
-**Time lapse for raw data** (*new after version 0.8.0*): **one frame every … s** records a frame only at this interval, the first
+**Time lapse for raw data** (*new in version 0.9.0*): **one frame every … s** records a frame only at this interval, the first
 one at once. Everything is in a single file, each frame with its time. With 10 s a day needs about 850 MB, with 60 s about
 140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
 can only be changed before recording. The speeds 60× and 600× help with playback.
@@ -577,7 +577,7 @@ together. If it is missing, the recording opens with the current settings.
 - **`.csv`**: temperature table. The program asks for the emissivity values it was saved with. If you do not know them, leave the
   defaults; exactly the values of the table are then displayed.
 
-**Overview of the recordings** (*new after version 0.8.0*): **🗂** next to **Open** or **Capture → Save location → Overview** shows all
+**Overview of the recordings** (*new in version 0.9.0*): **🗂** next to **Open** or **Capture → Save location → Overview** shows all
 raw data in the save location with a small picture, newest first. Time, size, duration, lowest and highest temperature and the
 number of alarms are given with it. A folder with raw data, such as an interval series, is one entry. The field at the top
 searches the names, **Read again** adds files saved in the meantime. The picture is from the middle of the recording, for a
@@ -596,7 +596,7 @@ values, palette and tools can be changed; temperatures and chart are recalculate
 Damaged files are read as far as possible. An incomplete last frame is left out; unreadable files of a series are skipped and
 named under **Events**.
 
-**Large series** (*new after version 0.8.0*): up to 2 GB, a series is kept in memory. Larger ones can be opened just the same;
+**Large series** (*new in version 0.9.0*): up to 2 GB, a series is kept in memory. Larger ones can be opened just the same;
 their frames are only read when they are shown. The files must therefore not be moved or deleted while the series is open. With
 thousands of photos, the chart takes a few seconds after every change to tools or emissivity values.
 
@@ -635,7 +635,7 @@ in between.
 image, measurements, limits, chart with marks and alarms. It opens in any browser without the internet and can be printed there or saved as
 a PDF. The details you enter appear only in the report and are not saved anywhere else.
 
-**Several images in one report** (*new after version 0.8.0*):
+**Several images in one report** (*new in version 0.9.0*):
 
 1. In the **Report** window press **➕ Add the image shown**. This keeps the image, measurements, limits and settings as they are.
 2. Go on measuring or open another recording and add the next image, up to 40. The window may be closed in between.
@@ -654,7 +654,7 @@ exported with the current colors, tools and emissivity values. The time in the i
 
 ### 10.6 Evaluating many recordings at once
 
-*New after version 0.8.0.* **Capture → 📊 Evaluate many recordings …** measures all raw data in a folder with the same
+*New in version 0.9.0.* **Capture → 📊 Evaluate many recordings …** measures all raw data in a folder with the same
 measurement tools and shows one row per recording.
 
 ![Table with one row per recording, two files are not readable](images/mehrfach.jpg)
@@ -748,7 +748,7 @@ or rename tools, you must export the DBC file again; the program points this out
 ### Long measurement overnight
 
 1. Check the free space in the **Capture** tab. Raw data needs almost 9 GB per hour.
-2. Usually raw data with a **time lapse** of 60 s (*new after version 0.8.0*) or **Interval photos** every
+2. Usually raw data with a **time lapse** of 60 s (*new in version 0.9.0*) or **Interval photos** every
    60 s with raw data, plus the **Log** every 10 s are enough.
 3. Turn off sleep mode in Windows.
 4. The next day, drag the raw data file or the interval folder into the window.
@@ -868,7 +868,7 @@ No, it only colors temperatures. A reflection can be colored, too.
 Yes, only the display stands still.
 
 **Are measurements lost when the PC is busy?**
-No (*new after version 0.8.0*). Frames that arrive in the meantime are caught up on and measured with their own time: for
+No (*new in version 0.9.0*). Frames that arrive in the meantime are caught up on and measured with their own time: for
 alarms, chart, log and raw data. Only videos then leave out frames, and so does the file with the measurements of the video.
 
 **Does the program transfer data to the internet?**
