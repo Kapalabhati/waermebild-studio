@@ -44,8 +44,7 @@ impl Alarm {
     }
 
     pub fn limit_text(&self, u: TempUnit) -> String {
-        let m = self.metric.map(|m| format!("{} ", m.name())).unwrap_or_default();
-        format!("{m}{} {}", if self.over { "über" } else { "unter" }, self.fmt(self.limit, u))
+        limit_text(self.metric, self.over, &self.fmt(self.limit, u))
     }
 
     /// Side for the table: „über“, „unter“ or e.g. „Mittel über“. The maximum is not named, as
@@ -59,8 +58,8 @@ impl Alarm {
     pub fn cells(&self, u: TempUnit) -> [String; 5] {
         let dur = format!("{} s", fmt_num(self.seconds as f32, 1));
         [
-            self.began.format("%d.%m.%Y %H:%M:%S").to_string(),
-            if self.ended.is_some() { dur } else { format!("{dur} (läuft noch)") },
+            date_time(self.began),
+            if self.ended.is_some() { dur } else { trf!("{dur} (läuft noch)", dur = dur) },
             self.name.clone(),
             self.limit_text(u),
             self.fmt(self.peak, u),
@@ -161,13 +160,13 @@ impl ThermoApp {
             if still.is_none() && (!watched || now - a.last_out >= QUIET) {
                 a.ended = Some(a.began + chrono::Duration::milliseconds((a.seconds * 1000.0) as i64));
                 self.alarms.dirty = true;
-                msgs.push(format!("Alarm {} beendet nach {} s (Spitzenwert {})", a.name, fmt_num(a.seconds as f32, 1), a.fmt(a.peak, self.unit)));
+                msgs.push(trf!("Alarm {name} beendet nach {secs} s (Spitzenwert {peak})", name = a.name, secs = fmt_num(a.seconds as f32, 1), peak = a.fmt(a.peak, self.unit)));
             }
         }
         let source = match &self.source {
             Source::Camera(n) => n.clone(),
             Source::Demo(_) => "Demo".into(),
-            Source::Playback(pb) => pb.name.clone(),
+            Source::Playback(pb) => pb.name.to_string(),
             Source::None => String::new(),
         };
         let began = self.picture_time();
@@ -193,7 +192,7 @@ impl ThermoApp {
                 photo: String::new(),
                 ack: false,
             };
-            msgs.push(format!("⚠ Alarm {}: {} ({})", a.name, a.fmt(a.peak, self.unit), a.limit_text(self.unit)));
+            msgs.push(trf!("⚠ Alarm {name}: {value} ({limit})", name = a.name, value = a.fmt(a.peak, self.unit), limit = a.limit_text(self.unit)));
             started.push(a);
         }
         let fresh = started.len();
@@ -267,9 +266,9 @@ impl ThermoApp {
                 for a in self.alarms.list.iter_mut().rev().take(fresh) {
                     a.photo = name.clone();
                 }
-                self.log(format!("Alarm-Foto gespeichert: {p}"));
+                self.log(trf!("Alarm-Foto gespeichert: {p}", p = p));
             }
-            Err(e) => self.alert(format!("Alarm-Foto fehlgeschlagen: {e}")),
+            Err(e) => self.alert(trf!("Alarm-Foto fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -290,7 +289,7 @@ impl ThermoApp {
             Ok(()) => (al.dirty, al.failed) = (false, false),
             Err(e) if !al.failed => {
                 al.failed = true;
-                self.alert(format!("Alarmprotokoll nicht gespeichert: {e} – es wird weiter versucht"));
+                self.alert(trf!("Alarmprotokoll nicht gespeichert: {e} – es wird weiter versucht", e = e));
             }
             Err(_) => {}
         }
@@ -303,12 +302,12 @@ impl ThermoApp {
             None => {
                 let dir = self.recording_dir()?;
                 let p = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("alarme"), &[".csv"])));
-                self.log(format!("Alarmprotokoll: {}", p.display()));
+                self.log(trf!("Alarmprotokoll: {path}", path = p.display()));
                 self.alarms.file = Some(p.clone());
                 p
             }
         };
-        let text = self.alarm_csv();
+        let text = lang::neutral(|| self.alarm_csv());
         write_whole(&path, text.as_bytes())
     }
 
@@ -344,7 +343,7 @@ impl ThermoApp {
         if self.alarms.log && self.alarms.list.len() > self.alarms.first && (self.alarms.dirty || self.alarms.failed) {
             match self.write_alarm_file() {
                 Ok(()) => {}
-                Err(e) => self.alert(format!("Alarmprotokoll nicht gespeichert: {e}")),
+                Err(e) => self.alert(trf!("Alarmprotokoll nicht gespeichert: {e}", e = e)),
             }
         }
         let al = &mut self.alarms;
@@ -373,36 +372,36 @@ impl ThermoApp {
     pub(super) fn alarm_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Alarme").strong().size(15.0));
+            ui.label(RichText::new(tr("Alarme")).strong().size(15.0));
             let n = self.alarms.open();
             if n > 0 {
-                ui.label(RichText::new(format!("{n} aktiv")).color(REC).strong());
-                if self.alarms.loud() && ui.button("🔇 Ton aus").on_hover_text("Bis zum nächsten neuen Alarm").clicked() {
+                ui.label(RichText::new(trf!("{n} aktiv", n = n)).color(colors().error).strong());
+                if self.alarms.loud() && ui.button(tr("🔇 Ton aus")).on_hover_text(tr("Bis zum nächsten neuen Alarm")).clicked() {
                     self.alarms.silence();
                 }
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Bei Alarm:");
-            if ui.checkbox(&mut self.alarms.sound, "Ton").changed() && !self.alarms.sound {
+            ui.label(tr("Bei Alarm:"));
+            if ui.checkbox(&mut self.alarms.sound, tr("Ton")).changed() && !self.alarms.sound {
                 play_sound(false);
             }
-            ui.checkbox(&mut self.alarms.photo, "Foto").on_hover_text("Höchstens alle 10 Sekunden eines, in den Speicherort der Aufnahmen");
-            if ui.checkbox(&mut self.alarms.log, "Protokoll (CSV)").on_hover_text("Beginn, Dauer, Grenze und Spitzenwert jedes Alarms").changed() {
+            ui.checkbox(&mut self.alarms.photo, tr("Foto")).on_hover_text(tr("Höchstens alle 10 Sekunden eines, in den Speicherort der Aufnahmen"));
+            if ui.checkbox(&mut self.alarms.log, tr("Protokoll (CSV)")).on_hover_text(tr("Beginn, Dauer, Grenze und Spitzenwert jedes Alarms")).changed() {
                 self.alarms.dirty = true;
             }
-            if ui.small_button("Ton testen").clicked() {
+            if ui.small_button(tr("Ton testen")).clicked() {
                 play_sound(true);
             }
         });
-        ui.label(RichText::new("Grenzen stellen Sie am Messwerkzeug ein. Bei Bereichen und Linien zählt der dort gewählte Wert: Max, Mittel oder Min. Alarme laufen auch hinter einem Standbild weiter.").color(MUTED).small());
+        ui.label(RichText::new(tr("Grenzen stellen Sie am Messwerkzeug ein. Bei Bereichen und Linien zählt der dort gewählte Wert: Max, Mittel oder Min. Alarme laufen auch hinter einem Standbild weiter.")).color(colors().muted).small());
         if self.alarms.list.is_empty() {
             return;
         }
         for a in self.alarms.list.iter().rev().take(6) {
             let [began, dur, name, limit, peak] = a.cells(self.unit);
-            let col = if a.ended.is_none() { REC } else { MUTED };
-            ui.label(RichText::new(format!("{}  {name}  {limit}  ·  Spitze {peak}  ·  {dur}", &began[11..])).color(col).small());
+            let col = if a.ended.is_none() { colors().error } else { colors().muted };
+            ui.label(RichText::new(trf!("{began}  {name}  {limit}  ·  Spitze {peak}  ·  {dur}", began = &began[11..], name = name, limit = limit, peak = peak, dur = dur)).color(col).small());
         }
     }
 }

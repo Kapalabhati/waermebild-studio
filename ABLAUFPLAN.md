@@ -2,7 +2,7 @@
 
 Reihenfolge der nächsten Arbeiten: zuerst Fehler und drohender Datenverlust, dann Nutzen im Alltag,
 dann Komfort. Am Ende steht, was echte Geräte oder eine Entscheidung braucht. Den Stand aller
-Funktionen zeigt der [Funktionsumfang](FUNKTIONSUMFANG.md).
+Funktionen zeigt der [Funktionsumfang](FUNKTIONSUMFANG.md). Weitere Vorschläge, die noch nicht eingeplant sind, sammelt [docs/IDEEN.md](docs/IDEEN.md).
 
 Legende: ✅ erledigt · 🟡 teilweise · ⬜ offen
 
@@ -40,6 +40,8 @@ Legende: ✅ erledigt · 🟡 teilweise · ⬜ offen
 | S22 | ✅ | Aufnahme als Video oder Bilder ausgeben | `app/export.rs`: jedes Bild der geöffneten Aufnahme mit den jetzigen Einstellungen, Uhrzeit der Aufnahme im Bild | Test: Bildzahl und Geschwindigkeit im Video, Abbruch hinterlässt lesbare Dateien | mittel |
 | S23 | ✅ | Differenzen auf eigener Achse | `chart.rs`: Kurven in K (bei °F in °F) mit eigener Skala am rechten Rand, ebenso im Messbericht; ohne Differenz-Kurve keine rechte Skala | Tests: kleine Differenzen neben hohen Temperaturen nutzen die Höhe, die Temperaturskala ändert sich nicht | klein |
 | S24 | ✅ | Alarmgrenze wählbar auf Max, Mittel oder Min | Auswahl „zählt:“ je Werkzeug und Grenze, Vorgabe Maximum; auch in Protokoll, Bericht, Webseite, Fernsteuerung, Begleitdatei und Vorlagen | Tests je Kennwert und Grenze, beide Grenzen zugleich, alte Dateien, unveränderte Vorgabe | klein |
+| S25 | ✅ | Sprache Deutsch oder Englisch, Design hell oder dunkel | `lang.rs`, `lang/en.rs`, `theme.rs`: Reiter „Bild“ → Oberfläche, sofort wirksam und gespeichert; Dateien bleiben in jeder Sprache gleich; Webseiten folgen dem Browser | Tests zu fehlenden Übersetzungen, Platzhaltern und Kontrast; Bildschirmfotos in beiden Sprachen und Designs | groß |
+| S26 | ✅ | Kleine Fenster | `app.rs`: Knöpfe, Werkzeugleiste und Kurvennamen brechen um; kleinstes Fenster 980 × 600 | Bildschirmfotos von 1024 × 768 bis 1440 × 900 in beiden Sprachen | klein |
 
 ## Phase D – braucht Geräte, Messungen oder eine Entscheidung
 

@@ -1,6 +1,8 @@
 //! Text and legends burnt into saved pictures and videos: value labels next to the
 //! measuring tools, a colour scale with temperatures and an info strip with date/time.
 
+use crate::lang::decimal;
+
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
 use eframe::egui::Color32;
 use image::{Rgb, RgbImage};
@@ -182,7 +184,7 @@ fn nice_step(range: f32, target: f32) -> f32 {
 }
 
 fn fmt(v: f32, d: usize) -> String {
-    format!("{:.*}", d, v).replace('.', ",")
+    decimal(format!("{:.*}", d, v))
 }
 
 /// Adds labels, colour scale and info strip. The output size depends only on the

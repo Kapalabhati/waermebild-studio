@@ -1,6 +1,7 @@
 //! Recordings that were still running when the program ended without closing them (crash,
 //! power cut): a small note next to the settings names them, the next start completes them.
 
+use crate::lang::{self, tr, trf};
 use crate::record::{repair_avi, write_whole, RawReader};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -73,13 +74,13 @@ pub fn recover(dir: &Path) -> Vec<String> {
 fn complete(p: &Path) -> String {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let result = match ext.as_str() {
-        "avi" => repair_avi(p).map(|n| format!("{n} Bilder")),
-        "tcraw" => RawReader::open(p).map(|r| format!("{} Bilder", r.frames)),
-        _ => Ok("Werte bis zum Abbruch".into()),
+        "avi" => repair_avi(p).map(|n| lang::pictures(n)),
+        "tcraw" => RawReader::open(p).map(|r| lang::pictures(r.frames)),
+        _ => Ok(tr("Werte bis zum Abbruch").into()),
     };
     match result {
-        Ok(what) => format!("Nach unerwartetem Programmende gerettet ({what}): {}", p.display()),
-        Err(e) => format!("Aufnahme nach unerwartetem Programmende nicht lesbar ({e}): {}", p.display()),
+        Ok(what) => trf!("Nach unerwartetem Programmende gerettet ({what}): {path}", what = what, path = p.display()),
+        Err(e) => trf!("Aufnahme nach unerwartetem Programmende nicht lesbar ({e}): {path}", e = e, path = p.display()),
     }
 }
 

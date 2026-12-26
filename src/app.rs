@@ -7,14 +7,16 @@ use crate::record::{
     free_base, free_space, open_folder, render_rgb, save_matrix_csv, save_png, save_raw_single, timestamp_name, CsvLogger, CsvStyle, Mark,
     load_matrix_csv, load_raw_series, temps_to_raw, FrameStore, RawReader, RawWriter, VideoRecorder, write_whole,
 };
+use crate::lang::{self, date_time, tr, trf, txt, LangChoice};
 use crate::overlay::{annotate, font_px, Anchor, Annotations, ColorScale, Label};
 use crate::recovery::{recover, Marker};
 use crate::settings::{self, yes_no, Lines, Loaded, Values};
 use crate::sim::DemoScene;
 use crate::stream::{json_num, json_str, Command, StreamServer};
+use crate::theme::{self, colors, readable, Design, ACCENT, COLD, HOT, REC};
 use crate::thermal::*;
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke,
+    self, Align, Align2, Color32, ColorImage, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use std::collections::VecDeque;
@@ -38,15 +40,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-const ACCENT: Color32 = Color32::from_rgb(255, 138, 31);
-const BG: Color32 = Color32::from_rgb(21, 23, 28);
-const PANEL: Color32 = Color32::from_rgb(28, 31, 38);
-const CARD: Color32 = Color32::from_rgb(36, 40, 49);
-const MUTED: Color32 = Color32::from_rgb(150, 156, 170);
-const REC: Color32 = Color32::from_rgb(230, 50, 50);
-const HOT: Color32 = Color32::from_rgb(255, 84, 64);
-const COLD: Color32 = Color32::from_rgb(70, 160, 255);
 
 const TOOL_COLORS: [Color32; 8] = [
     Color32::from_rgb(0, 230, 160),
@@ -98,25 +91,25 @@ impl Metric {
 
     fn short(&self) -> &'static str {
         match self {
-            Metric::Max => "Max",
-            Metric::Avg => "Ø",
-            Metric::Min => "Min",
+            Metric::Max => tr("Max"),
+            Metric::Avg => tr("Ø"),
+            Metric::Min => tr("Min"),
         }
     }
 
     fn name(&self) -> &'static str {
         match self {
-            Metric::Max => "Max",
-            Metric::Avg => "Mittel",
-            Metric::Min => "Min",
+            Metric::Max => tr("Max"),
+            Metric::Avg => tr("Mittel"),
+            Metric::Min => tr("Min"),
         }
     }
 
     fn long(&self) -> &'static str {
         match self {
-            Metric::Max => "Maximum",
-            Metric::Avg => "Mittelwert",
-            Metric::Min => "Minimum",
+            Metric::Max => tr("Maximum"),
+            Metric::Avg => tr("Mittelwert"),
+            Metric::Min => tr("Minimum"),
         }
     }
 
@@ -237,9 +230,9 @@ enum AreaKind {
 impl AreaKind {
     fn name(&self) -> &'static str {
         match self {
-            AreaKind::Rect => "Rechteck",
-            AreaKind::Circle => "Kreis",
-            AreaKind::Poly => "Polygon",
+            AreaKind::Rect => tr("Rechteck"),
+            AreaKind::Circle => tr("Kreis"),
+            AreaKind::Poly => tr("Polygon"),
         }
     }
 }
@@ -307,12 +300,12 @@ struct Tool {
 impl Tool {
     fn kind_name(&self) -> &'static str {
         match self.shape {
-            Shape::Spot { .. } => "Punkt",
-            Shape::Area { .. } => "Bereich",
-            Shape::Line { .. } => "Linie",
-            Shape::Circle { .. } => "Kreis",
-            Shape::Poly { .. } => "Polygon",
-            Shape::Delta { .. } => "Differenz",
+            Shape::Spot { .. } => tr("Punkt"),
+            Shape::Area { .. } => tr("Bereich"),
+            Shape::Line { .. } => tr("Linie"),
+            Shape::Circle { .. } => tr("Kreis"),
+            Shape::Poly { .. } => tr("Polygon"),
+            Shape::Delta { .. } => tr("Differenz"),
         }
     }
 
@@ -368,7 +361,7 @@ impl Tool {
     /// Limits exceeded right now, e.g. „Mittel über 50,0 °C“.
     fn alarm_text(&self, u: TempUnit) -> String {
         let v = alarm::violations(self);
-        let parts = [("über", true), ("unter", false)].into_iter().zip(v).filter_map(|((side, over), v)| Some(format!("{}{side} {}", self.watched_text(over), self.fmt(v?.0, u))));
+        let parts = [true, false].into_iter().zip(v).filter_map(|(over, v)| Some(limit_text(self.limit_metric(over), over, &self.fmt(v?.0, u))));
         parts.collect::<Vec<_>>().join(", ")
     }
 
@@ -378,6 +371,16 @@ impl Tool {
             Some(e) => format!("{} (ε {})", self.name, fmt_num(e, 2)),
             None => self.name.clone(),
         }
+    }
+}
+
+/// „Mittel über 50,0 °C“; `None`: the tool has only one value, which needs no name.
+fn limit_text(m: Option<Metric>, over: bool, limit: &str) -> String {
+    let what = m.map(|m| format!("{} ", m.name())).unwrap_or_default();
+    if over {
+        trf!("{what}über {limit}", what = what, limit = limit)
+    } else {
+        trf!("{what}unter {limit}", what = what, limit = limit)
     }
 }
 
@@ -396,13 +399,62 @@ impl std::ops::Deref for Columns {
     }
 }
 
+/// What was opened: one file, or several shown as one series.
+#[derive(Clone)]
+enum Opened {
+    File(String),
+    Series(usize),
+    Tables(usize),
+}
+
+impl std::fmt::Display for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Opened::File(name) => f.write_str(name),
+            Opened::Series(n) => f.write_str(&trf!("Serie aus {n} Dateien", n = n)),
+            Opened::Tables(n) => f.write_str(&trf!("{n} CSV-Tabellen", n = n)),
+        }
+    }
+}
+
+/// First words of the status bar, made into text only when shown.
+enum Status {
+    Demo,
+    Searching,
+    NoCamera,
+    Connecting(String),
+    Live(String),
+    Lost,
+    LostSearching,
+    Disconnected,
+    Analysis(Opened),
+    Error(String),
+}
+
+impl Status {
+    fn text(&self) -> String {
+        match self {
+            Status::Demo => tr("Demo-Modus (ohne Kamera)").into(),
+            Status::Searching => tr("Demo-Modus – suche Wärmebildkamera …").into(),
+            Status::NoCamera => tr("Keine Wärmebildkamera gefunden – Demo-Modus").into(),
+            Status::Connecting(name) => trf!("Verbinde mit „{name}“ …", name = lang::camera(name)),
+            Status::Live(name) => trf!("Live: {name}", name = lang::camera(name)),
+            Status::Lost => tr("Kamera getrennt").into(),
+            Status::LostSearching => tr("Kamera getrennt – wird gesucht").into(),
+            Status::Disconnected => tr("Getrennt").into(),
+            Status::Analysis(what) => trf!("Auswertung: {name}", name = what),
+            Status::Error(e) => e.clone(),
+        }
+    }
+}
+
 struct Playback {
     store: FrameStore,
     index: usize,
     playing: bool,
     speed: f32,
     pos_ms: f64,
-    name: String,
+    name: Opened,
 }
 
 enum Source {
@@ -471,7 +523,7 @@ enum IsoMode {
 
 impl IsoMode {
     const ALL: [(IsoMode, &'static str, &'static str); 3] =
-        [(IsoMode::Above, "über", "alles über"), (IsoMode::Below, "unter", "alles unter"), (IsoMode::Between, "zwischen", "zwischen")];
+        [(IsoMode::Above, "über", txt("alles über")), (IsoMode::Below, "unter", txt("alles unter")), (IsoMode::Between, "zwischen", txt("zwischen"))];
 
     fn key(&self) -> &'static str {
         Self::ALL.iter().find(|m| m.0 == *self).unwrap().1
@@ -505,6 +557,13 @@ struct Live {
     range: (f32, f32),
 }
 
+/// Language and design given when the program is started, instead of the saved ones.
+#[derive(Default)]
+pub struct Look {
+    pub lang: Option<LangChoice>,
+    pub design: Option<Design>,
+}
+
 pub struct ThermoApp {
     worker: CameraWorker,
     devices: Vec<DeviceInfo>,
@@ -512,7 +571,9 @@ pub struct ThermoApp {
     selected_src: usize,
     source: Source,
     auto_connect: bool,
-    status: String,
+    status: Status,
+    lang: LangChoice,
+    design: Design,
     frame_times: VecDeque<Instant>,
 
     frame: Option<ThermalFrame>,
@@ -676,15 +737,23 @@ fn default_out_dir() -> PathBuf {
 }
 
 impl ThermoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, look: Look) -> Self {
         let ctx = cc.egui_ctx.clone();
-        setup_style(&ctx);
+        theme::setup(&ctx);
         let worker = CameraWorker::start(ctx.clone());
         // WBS_DATA=<folder>: use this folder for settings (test); screenshots otherwise use none
         let data_dir = std::env::var_os("WBS_DATA")
             .map(PathBuf::from)
             .or_else(|| if screenshot.is_none() { settings::data_dir() } else { None });
-        Self::build(ctx, screenshot, worker, data_dir)
+        // before the first text is made
+        let lang = look.lang.unwrap_or(LangChoice::Auto);
+        lang::set(lang.lang());
+        let mut app = Self::build(ctx, screenshot, worker, data_dir);
+        app.lang = look.lang.unwrap_or(app.lang);
+        app.design = look.design.unwrap_or(app.design);
+        app.use_language();
+        app.design.apply(&app.egui_ctx);
+        app
     }
 
     fn build(ctx: egui::Context, screenshot: Option<PathBuf>, worker: CameraWorker, data_dir: Option<PathBuf>) -> Self {
@@ -703,7 +772,9 @@ impl ThermoApp {
             selected_src: 0,
             source: Source::Demo(DemoSource::start(ctx.clone())),
             auto_connect: true,
-            status: if screenshot_mode { "Demo-Modus (ohne Kamera)".into() } else { "Demo-Modus – suche Wärmebildkamera …".into() },
+            status: if screenshot_mode { Status::Demo } else { Status::Searching },
+            lang: LangChoice::Auto,
+            design: Design::Dark,
             frame_times: VecDeque::new(),
             frame: None,
             ema: None,
@@ -849,15 +920,15 @@ impl ThermoApp {
             shot_requested: false,
             shot_done: Arc::new(AtomicBool::new(false)),
         };
-        app.history.ensure(KEY_MAX, "Max", HOT, false);
-        app.history.ensure(KEY_MIN, "Min", COLD, false);
-        app.history.ensure(KEY_AVG, "Mittel", Color32::from_gray(170), false);
-        app.history.ensure(KEY_CENTER, "Mitte", Color32::WHITE, false);
+        app.history.ensure(KEY_MAX, tr("Max"), HOT, false);
+        app.history.ensure(KEY_MIN, tr("Min"), COLD, false);
+        app.history.ensure(KEY_AVG, tr("Mittel"), Color32::from_gray(170), false);
+        app.history.ensure(KEY_CENTER, tr("Mitte"), Color32::WHITE, false);
         if let Some(s) = app.history.series.iter_mut().find(|s| s.key == KEY_AVG) {
             s.visible = false;
         }
         app.add_demo_tools();
-        app.log("Programm gestartet");
+        app.log(tr("Programm gestartet"));
         app.start_data_dir();
         app.prefill_demo_history(90.0);
         app.undo.reset(app.snapshot());
@@ -897,12 +968,13 @@ impl ThermoApp {
                 app.report.open = what == "bericht";
                 app.show_analysis = what == "auswertung";
                 app.show_compare = what == "vergleich";
+                app.reset_ask = what == "ruecksetzen";
                 if what == "alarm" {
                     for id in app.tools.iter().map(|t| t.id).filter(|id| *id != p2).collect::<Vec<_>>() {
                         app.remove_tool(id);
                     }
                     (app.tools[0].lo_on, app.tools[0].lo) = (true, 10.0);
-                    app.save_template("Kühlschrank");
+                    app.save_template(tr("Kühlschrank"));
                 }
             }
             app.show_help = std::env::var("WBS_DEMO").is_ok_and(|v| v == "hilfe");
@@ -947,6 +1019,16 @@ impl ThermoApp {
         self.notice = Some(msg);
     }
 
+    /// Everything that keeps texts takes them over in the language chosen.
+    fn use_language(&mut self) {
+        lang::set(self.lang.lang());
+        for (key, name) in self.series_names() {
+            if let Some(s) = self.history.series.iter_mut().find(|s| s.key == key) {
+                s.name = name;
+            }
+        }
+    }
+
     // ------------------------------------------------------------ settings and recovery
 
     /// Reads the settings and completes recordings a crash has left behind.
@@ -954,7 +1036,7 @@ impl ThermoApp {
         self.default_settings = self.settings_text();
         let Some(dir) = self.data_dir.clone() else { return };
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.log(format!("Einstellungen können nicht gespeichert werden: {e}"));
+            self.log(trf!("Einstellungen können nicht gespeichert werden: {e}", e = e));
             self.data_dir = None;
             return;
         }
@@ -962,13 +1044,13 @@ impl ThermoApp {
             Loaded::Missing => {}
             Loaded::Values(v) => {
                 let bad = self.apply_settings(v);
-                self.log("Einstellungen vom letzten Mal geladen");
+                self.log(tr("Einstellungen vom letzten Mal geladen"));
                 if !bad.is_empty() {
-                    self.log(format!("Unbrauchbare Einstellungen übergangen: {}", bad.join(", ")));
+                    self.log(trf!("Unbrauchbare Einstellungen übergangen: {list}", list = bad.join(", ")));
                 }
             }
             Loaded::Damaged(aside) => {
-                self.alert(format!("Die Einstellungen waren beschädigt, es gelten die Vorgaben. Alte Datei: {}", aside.display()))
+                self.alert(trf!("Die Einstellungen waren beschädigt, es gelten die Vorgaben. Alte Datei: {file}", file = aside.display()))
             }
         }
         self.saved_settings = self.settings_text();
@@ -987,6 +1069,8 @@ impl ThermoApp {
     /// remote control and whether stream, remote control or CAN output were on.
     fn settings_text(&self) -> String {
         let mut l = Lines::new();
+        l.put("sprache", self.lang.key());
+        l.put("design", self.design.key());
         l.put("palette", Palette::ALL.iter().position(|p| *p == self.palette).unwrap_or(0));
         l.put("bereich_fest", yes_no(self.range_mode == RangeMode::Manual));
         l.put("bereich_von", self.man_lo);
@@ -1059,6 +1143,15 @@ impl ThermoApp {
     /// Takes over settings; returns the names of those that were unusable.
     fn apply_settings(&mut self, mut v: Values) -> Vec<String> {
         let v = &mut v;
+        let (lang, design) = (self.lang, self.design);
+        v.read("sprache", &mut self.lang, LangChoice::from_key);
+        v.read("design", &mut self.design, Design::from_key);
+        if lang != self.lang {
+            self.use_language();
+        }
+        if design != self.design {
+            self.design.apply(&self.egui_ctx);
+        }
         let mut pal = Palette::ALL.iter().position(|p| *p == self.palette).unwrap_or(0);
         v.num("palette", &mut pal, 0, Palette::ALL.len() - 1);
         self.palette = Palette::ALL[pal];
@@ -1160,7 +1253,7 @@ impl ThermoApp {
                 }
             }
             let Some(saved) = saved else {
-                v.bad.push(format!("Messwerkzeug „{}“", line.chars().take(30).collect::<String>()));
+                v.bad.push(trf!("Messwerkzeug „{line}“", line = line.chars().take(30).collect::<String>()));
                 ids.push(None);
                 continue;
             };
@@ -1186,14 +1279,14 @@ impl ThermoApp {
         let r = write_whole(&dir.join(SETTINGS_FILE), text.as_bytes());
         self.saved_settings = text; // after an error try again only with the next change
         if let Err(e) = r {
-            self.log(format!("⚠ Einstellungen nicht gespeichert: {e}"));
+            self.log(trf!("⚠ Einstellungen nicht gespeichert: {e}", e = e));
         }
     }
 
     fn reset_settings(&mut self) {
         if let Some(v) = Values::parse(&self.default_settings) {
             self.apply_settings(v);
-            self.log("Alle Einstellungen zurückgesetzt");
+            self.log(tr("Alle Einstellungen zurückgesetzt"));
         }
     }
 
@@ -1222,7 +1315,7 @@ impl ThermoApp {
                     for m in msgs {
                         self.log(m);
                     }
-                    self.alert(format!("{n} Aufnahmen nach unerwartetem Programmende geprüft – Einzelheiten unter „Ereignisse“"));
+                    self.alert(trf!("{n} Aufnahmen nach unerwartetem Programmende geprüft – Einzelheiten unter „Ereignisse“", n = n));
                 }
             }
         }
@@ -1255,12 +1348,12 @@ impl ThermoApp {
         } else if free < DISK_STOP {
             self.interval.active = false;
             self.stop_video();
-            self.stop_raw_recording("beendet");
+            self.stop_raw_recording(tr("beendet"));
             self.stop_logger();
-            self.alert(format!("Datenträger fast voll (noch {}) – alle Aufnahmen wurden beendet und gespeichert", fmt_bytes(free)));
+            self.alert(trf!("Datenträger fast voll (noch {free}) – alle Aufnahmen wurden beendet und gespeichert", free = fmt_bytes(free)));
         } else if free < DISK_WARN && !self.disk_warned {
             self.disk_warned = true;
-            self.alert(format!("Der Speicherplatz wird knapp: noch {} frei", fmt_bytes(free)));
+            self.alert(trf!("Der Speicherplatz wird knapp: noch {free} frei", free = fmt_bytes(free)));
         }
     }
 
@@ -1268,7 +1361,7 @@ impl ThermoApp {
     fn recording_dir(&mut self) -> Result<PathBuf, String> {
         let dir = self.ensure_out_dir()?;
         match free_space(&dir) {
-            Some(f) if f < DISK_STOP => Err(format!("Datenträger fast voll (noch {} frei) – Aufnahme nicht gestartet", fmt_bytes(f))),
+            Some(f) if f < DISK_STOP => Err(trf!("Datenträger fast voll (noch {free} frei) – Aufnahme nicht gestartet", free = fmt_bytes(f))),
             _ => Ok(dir),
         }
     }
@@ -1278,7 +1371,7 @@ impl ThermoApp {
     }
 
     fn ensure_out_dir(&mut self) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(&self.out_dir).map_err(|e| format!("Ordner „{}“: {e}", self.out_dir.display()))?;
+        std::fs::create_dir_all(&self.out_dir).map_err(|e| trf!("Ordner „{folder}“: {e}", folder = self.out_dir.display(), e = e))?;
         Ok(self.out_dir.clone())
     }
 
@@ -1299,12 +1392,12 @@ impl ThermoApp {
         let id = self.next_tool_id;
         self.next_tool_id += 1;
         let prefix = match shape {
-            Shape::Spot { .. } => "P",
-            Shape::Area { .. } => "B",
-            Shape::Line { .. } => "L",
-            Shape::Circle { .. } => "K",
-            Shape::Poly { .. } => "PG",
-            Shape::Delta { .. } => "D",
+            Shape::Spot { .. } => tr("P|Punkt"),
+            Shape::Area { .. } => tr("B|Bereich"),
+            Shape::Line { .. } => tr("L|Linie"),
+            Shape::Circle { .. } => tr("K|Kreis"),
+            Shape::Poly { .. } => tr("PG|Polygon"),
+            Shape::Delta { .. } => tr("D|Differenz"),
         };
         // lowest free number, so no two tools get the same name
         let n = (1..).find(|n| !self.tools.iter().any(|t| t.name == format!("{prefix}{n}"))).unwrap();
@@ -1333,7 +1426,7 @@ impl ThermoApp {
     fn tool_room(&mut self) -> bool {
         let room = self.tools.len() < MAX_TOOLS;
         if !room {
-            self.notice = Some(format!("Es sind höchstens {MAX_TOOLS} Messwerkzeuge möglich. Bitte zuerst eines löschen."));
+            self.notice = Some(trf!("Es sind höchstens {MAX_TOOLS} Messwerkzeuge möglich. Bitte zuerst eines löschen.", MAX_TOOLS = MAX_TOOLS));
         }
         room
     }
@@ -1341,7 +1434,7 @@ impl ThermoApp {
     fn remove_tool(&mut self, id: u32) {
         if let Some(t) = self.tools.iter().find(|t| t.id == id) {
             let name = t.name.clone();
-            self.log(format!("Messwerkzeug {name} entfernt"));
+            self.log(trf!("Messwerkzeug {name} entfernt", name = name));
         }
         // differences that refer to it make no sense without it
         let mut gone = vec![id];
@@ -1398,7 +1491,7 @@ impl ThermoApp {
     // ------------------------------------------------------------ sources
 
     fn stop_source(&mut self) {
-        self.cancel_export("die Aufnahme wurde geschlossen");
+        self.cancel_export(tr("die Aufnahme wurde geschlossen"));
         if matches!(self.source, Source::Camera(_)) {
             self.worker.send(CamCmd::Close);
         }
@@ -1415,13 +1508,13 @@ impl ThermoApp {
     fn start_demo(&mut self, ctx: &egui::Context) {
         self.stop_source();
         self.source = Source::Demo(DemoSource::start(ctx.clone()));
-        self.status = "Demo-Modus (ohne Kamera)".into();
-        self.log("Demo-Modus gestartet");
+        self.status = Status::Demo;
+        self.log(tr("Demo-Modus gestartet"));
     }
 
     fn connect_device(&mut self, d: DeviceInfo) {
         self.stop_source();
-        self.status = format!("Verbinde mit „{}“ …", d.name);
+        self.status = Status::Connecting(d.name.clone());
         self.cam_device = Some(d.clone());
         self.expect_open = true;
         self.worker.send(CamCmd::Open(d));
@@ -1435,14 +1528,14 @@ impl ThermoApp {
         self.frame_times.clear();
         self.history.push(self.now_s(), &[]); // gap in the curve
         let Some(device) = self.cam_device.clone() else {
-            self.status = "Kamera getrennt".into();
+            self.status = Status::Lost;
             return;
         };
-        self.status = "Kamera getrennt – wird gesucht".into();
+        self.status = Status::LostSearching;
         self.log(if self.is_recording() {
-            "⚠ Kamera getrennt – laufende Aufnahmen bleiben offen und gehen weiter, sobald sie wieder da ist"
+            tr("⚠ Kamera getrennt – laufende Aufnahmen bleiben offen und gehen weiter, sobald sie wieder da ist")
         } else {
-            "⚠ Kamera getrennt – sie wird gesucht und wieder verbunden"
+            tr("⚠ Kamera getrennt – sie wird gesucht und wieder verbunden")
         });
         self.expect_open = true;
         self.outage = Some(Outage { device, since: Instant::now(), next_try: Instant::now() + RETRY_EVERY, trying: false });
@@ -1459,10 +1552,10 @@ impl ThermoApp {
 
     fn open_playback(&mut self) {
         let Some(paths) = rfd::FileDialog::new()
-            .set_title("Wärmebild-Dateien öffnen (mehrere = Serie)")
-            .add_filter("Wärmebild-Dateien (*.tcraw, *.csv)", &["tcraw", "csv"])
-            .add_filter("Rohdaten (*.tcraw)", &["tcraw"])
-            .add_filter("Temperatur-Tabelle (*.csv)", &["csv"])
+            .set_title(tr("Wärmebild-Dateien öffnen (mehrere = Serie)"))
+            .add_filter(tr("Wärmebild-Dateien (*.tcraw, *.csv)"), &["tcraw", "csv"])
+            .add_filter(tr("Rohdaten (*.tcraw)"), &["tcraw"])
+            .add_filter(tr("Temperatur-Tabelle (*.csv)"), &["csv"])
             .set_directory(&self.out_dir)
             .pick_files()
         else {
@@ -1488,21 +1581,21 @@ impl ThermoApp {
         let raws: Vec<PathBuf> = files.iter().filter(|p| is_ext(p, "tcraw")).cloned().collect();
         let csvs: Vec<PathBuf> = files.iter().filter(|p| is_ext(p, "csv")).cloned().collect();
         if raws.is_empty() && csvs.is_empty() {
-            self.log("Keine .tcraw- oder .csv-Datei gewählt");
+            self.log(tr("Keine .tcraw- oder .csv-Datei gewählt"));
             return;
         }
         if !raws.is_empty() {
             if !csvs.is_empty() {
-                self.log("Rohdaten und CSV gemischt – es werden nur die Rohdaten geöffnet");
+                self.log(tr("Rohdaten und CSV gemischt – es werden nur die Rohdaten geöffnet"));
             }
             let label = if raws.len() == 1 {
-                raws[0].file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+                Opened::File(raws[0].file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
             } else {
-                format!("Serie aus {} Dateien", raws.len())
+                Opened::Series(raws.len())
             };
             let store = if raws.len() == 1 {
                 RawReader::open(&raws[0]).map(|r| {
-                    let note = r.cut_off.then(|| "Die Aufnahme wurde unterbrochen: Das letzte, halbe Bild wird weggelassen".to_string());
+                    let note = r.cut_off.then(|| tr("Die Aufnahme wurde unterbrochen: Das letzte, halbe Bild wird weggelassen").to_string());
                     (FrameStore::File(r), note.into_iter().collect())
                 })
             } else {
@@ -1514,7 +1607,7 @@ impl ThermoApp {
                         self.log(format!("⚠ {n}"));
                     }
                     if notes.len() > 20 {
-                        self.log(format!("⚠ … und {} weitere", notes.len() - 20));
+                        self.log(trf!("⚠ … und {n} weitere", n = notes.len() - 20));
                     }
                     // series: first photo was taken when it was saved; a recording ends when its file was last written
                     let mut sorted = raws.clone();
@@ -1525,7 +1618,7 @@ impl ThermoApp {
                     self.start_file_source(store, label);
                     self.offer = offer;
                 }
-                Err(e) => self.alert(format!("Öffnen fehlgeschlagen: {e}")),
+                Err(e) => self.alert(trf!("Öffnen fehlgeschlagen: {e}", e = e)),
             }
         } else {
             // temperatures need the settings they were calculated with → ask first
@@ -1545,7 +1638,7 @@ impl ThermoApp {
                 Ok((w, h, temps)) => {
                     if let Some((_, f0)) = frames.first() {
                         if (f0.w, f0.h) != (w, h) {
-                            self.log(format!("{name}: andere Bildgröße – übersprungen"));
+                            self.log(trf!("{name}: andere Bildgröße – übersprungen", name = name));
                             continue;
                         }
                     }
@@ -1556,9 +1649,9 @@ impl ThermoApp {
             }
         }
         if frames.is_empty() {
-            return self.alert("Keine der Tabellen ließ sich öffnen – Gründe stehen unter „Ereignisse“");
+            return self.alert(tr("Keine der Tabellen ließ sich öffnen – Gründe stehen unter „Ereignisse“"));
         }
-        let label = if names.len() == 1 { names[0].clone() } else { format!("{} CSV-Tabellen", names.len()) };
+        let label = if names.len() == 1 { Opened::File(names[0].clone()) } else { Opened::Tables(names.len()) };
         // show the table with the settings it was saved with; from here on they can be changed
         self.settle_sidecar();
         self.emission = imp.settings;
@@ -1566,15 +1659,15 @@ impl ThermoApp {
         self.start_file_source(FrameStore::Memory { frames, names }, label);
     }
 
-    fn start_file_source(&mut self, mut store: FrameStore, name: String) {
+    fn start_file_source(&mut self, mut store: FrameStore, name: Opened) {
         self.settle_sidecar();
         self.stop_source();
-        self.log(format!("Geöffnet: {name} ({} Bilder)", store.frames()));
+        self.log(trf!("Geöffnet: {name} ({frames})", name = name, frames = lang::pictures(store.frames())));
         if let Ok((_, f)) = store.read(0) {
             self.set_frozen(false);
             self.incoming_from_file(f);
         }
-        self.status = format!("Auswertung: {name}");
+        self.status = Status::Analysis(name.clone());
         self.history.clear();
         self.curve_for = None;
         let multi = store.frames() > 1;
@@ -1667,7 +1760,7 @@ impl ThermoApp {
             CamMsg::Devices(list) => {
                 self.probing = false;
                 let n_th = list.iter().filter(|d| d.thermal).count();
-                self.log(format!("{} Kamera(s) gefunden, davon {} Wärmebildkamera(s)", list.len(), n_th));
+                self.log(trf!("{n} Kamera(s) gefunden, davon {thermal} Wärmebildkamera(s)", n = list.len(), thermal = n_th));
                 self.devices = list;
                 if let Some((i, d)) = self.devices.iter().enumerate().find(|(_, d)| d.thermal) {
                     self.selected_src = i + 1;
@@ -1676,7 +1769,7 @@ impl ThermoApp {
                         self.connect_device(d);
                     }
                 } else if matches!(self.source, Source::Demo(_)) {
-                    self.status = "Keine Wärmebildkamera gefunden – Demo-Modus".into();
+                    self.status = Status::NoCamera;
                 }
             }
             CamMsg::Opened(name) => {
@@ -1687,11 +1780,11 @@ impl ThermoApp {
                 }
                 self.expect_open = false;
                 self.last_cam_frame = Instant::now();
-                self.status = format!("Live: {name}");
+                self.status = Status::Live(name.clone());
                 if let Some(o) = self.outage.take() {
-                    self.log(format!("Kamera wieder verbunden nach {} s: {name}", o.since.elapsed().as_secs()));
+                    self.log(trf!("Kamera wieder verbunden nach {secs} s: {name}", secs = o.since.elapsed().as_secs(), name = lang::camera(&name)));
                 } else {
-                    self.log(format!("Kamera verbunden: {name}"));
+                    self.log(trf!("Kamera verbunden: {name}", name = lang::camera(&name)));
                     self.history.clear();
                 }
                 self.source = Source::Camera(name);
@@ -1714,7 +1807,7 @@ impl ThermoApp {
                 }
             }
             CamMsg::Error(e) => {
-                self.status = e.clone();
+                self.status = Status::Error(e.clone());
                 self.log(e);
             }
         }
@@ -1761,7 +1854,7 @@ impl ThermoApp {
             }
         }
         if let Some(e) = failed {
-            self.alert(format!("Die Aufnahme ist nicht mehr lesbar: {e}"));
+            self.alert(trf!("Die Aufnahme ist nicht mehr lesbar: {e}", e = e));
         }
         if let Some(f) = next {
             self.incoming_from_file(f);
@@ -1802,10 +1895,10 @@ impl ThermoApp {
         // everything goes on behind a still picture; only the window shows the old one
         match self.raw_rec.as_mut().map(|r| r.push(&f)) {
             Some(Ok(true)) => self.raw_settled = false,
-            Some(Ok(false)) => self.stop_raw_recording("beendet (Bildgröße geändert)"),
+            Some(Ok(false)) => self.stop_raw_recording(tr("beendet (Bildgröße geändert)")),
             Some(Err(e)) => {
-                let kept = self.raw_rec.take().map(|r| format!("{} Bilder in {}", r.frames, r.path.display())).unwrap_or_default();
-                self.alert(format!("Rohdaten-Aufzeichnung abgebrochen: {e} – gespeichert sind {kept}"));
+                let kept = self.raw_rec.take().map(|r| trf!("{frames} in {path}", frames = lang::pictures(r.frames), path = r.path.display())).unwrap_or_default();
+                self.alert(trf!("Rohdaten-Aufzeichnung abgebrochen: {e} – gespeichert sind {kept}", e = e, kept = kept));
             }
             _ => {}
         }
@@ -2026,6 +2119,10 @@ impl ThermoApp {
     }
 
     fn csv_header(&self, ids: &Columns) -> Vec<String> {
+        lang::neutral(|| self.csv_header_text(ids))
+    }
+
+    fn csv_header_text(&self, ids: &Columns) -> Vec<String> {
         let u = ids.unit.label();
         let mut h = vec![
             "Zeit".to_string(),
@@ -2090,7 +2187,7 @@ impl ThermoApp {
             }
             if let Err(e) = r {
                 self.logger = None;
-                self.alert(format!("Temperatur-Protokoll abgebrochen: {e}"));
+                self.alert(trf!("Temperatur-Protokoll abgebrochen: {e}", e = e));
             }
         }
         let row = self.video_csv.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
@@ -2100,7 +2197,7 @@ impl ThermoApp {
         }
         if let Err(e) = r {
             self.video_csv = None;
-            self.alert(format!("Messwerte zum Video abgebrochen: {e}"));
+            self.alert(trf!("Messwerte zum Video abgebrochen: {e}", e = e));
         }
     }
 
@@ -2178,15 +2275,15 @@ impl ThermoApp {
             }
             if self.show_center {
                 let (a, b) = at((w / 2) as f32, (h / 2) as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: format!("Mitte {}", fmt_t(self.stats.center, u)), color: Color32::WHITE });
+                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Mitte {t}", t = fmt_t(self.stats.center, u)), color: Color32::WHITE });
             }
             if self.show_max {
                 let (a, b) = at(self.stats.max_pos.0 as f32, self.stats.max_pos.1 as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: format!("Max {}", fmt_t(self.stats.max, u)), color: HOT });
+                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Max {t}", t = fmt_t(self.stats.max, u)), color: HOT });
             }
             if self.show_min {
                 let (a, b) = at(self.stats.min_pos.0 as f32, self.stats.min_pos.1 as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: format!("Min {}", fmt_t(self.stats.min, u)), color: COLD });
+                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Min {t}", t = fmt_t(self.stats.min, u)), color: COLD });
             }
         }
         let scale_info = self.cap_scale.then(|| ColorScale {
@@ -2196,18 +2293,12 @@ impl ThermoApp {
             unit: u.label(),
         });
         let info = self.cap_info.then(|| {
-            let when = self.picture_time().format("%d.%m.%Y  %H:%M:%S").to_string();
+            let when = date_time(self.picture_time()).replacen(' ', "  ", 1);
             let mut right = format!("ε {}", fmt_num(self.emission.emissivity, 2));
             if self.iso_on {
-                right = format!("Isotherme {}   {}", self.iso_text(), right);
+                right = trf!("Isotherme {iso}   {eps}", iso = self.iso_text(), eps = right);
             }
-            let st = format!(
-                "Max {}   Min {}   Mitte {}   Ø {}",
-                fmt_t(self.stats.max, u),
-                fmt_t(self.stats.min, u),
-                fmt_t(self.stats.center, u),
-                fmt_t(self.stats.mean, u)
-            );
+            let st = trf!("Max {max}   Min {min}   Mitte {center}   Ø {avg}", max = fmt_t(self.stats.max, u), min = fmt_t(self.stats.min, u), center = fmt_t(self.stats.center, u), avg = fmt_t(self.stats.mean, u));
             [when, right, st]
         });
         annotate(base, px, &Annotations { labels, scale: scale_info, info })
@@ -2216,9 +2307,9 @@ impl ThermoApp {
     fn iso_text(&self) -> String {
         let (a, b) = (fmt_t(self.iso_above, self.unit), fmt_t(self.iso_to, self.unit));
         match self.iso_mode {
-            IsoMode::Above => format!("ab {a}"),
-            IsoMode::Below => format!("bis {b}"),
-            IsoMode::Between => format!("{a} bis {b}"),
+            IsoMode::Above => trf!("ab {a}", a = a),
+            IsoMode::Below => trf!("bis {b}", b = b),
+            IsoMode::Between => trf!("{a} bis {b}", a = a, b = b),
         }
     }
 
@@ -2242,6 +2333,10 @@ impl ThermoApp {
     /// Signals in bus order with their current values (°C): Max, Min, Mitte, Mittel of
     /// the whole picture, then every tool (points one value, areas/lines Max, Mittel, Min).
     fn can_signals(&self) -> (Vec<Signal>, Vec<f32>) {
+        lang::neutral(|| self.can_signals_text())
+    }
+
+    fn can_signals_text(&self) -> (Vec<Signal>, Vec<f32>) {
         let mut used = Vec::new();
         let mut sig = Vec::new();
         let mut val = Vec::new();
@@ -2293,12 +2388,12 @@ impl ThermoApp {
     fn can_id_problem(&self) -> Option<String> {
         let n = self.can_layout().len().max(1) as u32;
         let max = if self.can_extended { 0x1FFF_FFFF } else { 0x7FF };
-        (self.can_base_id + n - 1 > max).then(|| format!("Basis-ID zu hoch: {} Botschaften brauchen IDs bis 0x{:X} (erlaubt bis 0x{:X})", n, self.can_base_id + n - 1, max))
+        (self.can_base_id + n - 1 > max).then(|| trf!("Basis-ID zu hoch: {n} Botschaften brauchen IDs bis 0x{top} (erlaubt bis 0x{limit})", n = n, top = format!("{:X}", self.can_base_id + n - 1), limit = format!("{:X}", max)))
     }
 
     fn toggle_can(&mut self) {
         if self.can.take().is_some() {
-            self.log("CAN-Ausgabe beendet");
+            self.log(tr("CAN-Ausgabe beendet"));
             return;
         }
         if let Some(p) = self.can_id_problem() {
@@ -2313,20 +2408,14 @@ impl ThermoApp {
         };
         match CanSender::start(cfg) {
             Ok(c) => {
-                self.log(format!(
-                    "CAN-Ausgabe gestartet: PCAN-USB {}, {} kBit/s, ab ID 0x{:X}, alle {} ms",
-                    self.can_channel,
-                    self.can_baud / 1000,
-                    self.can_base_id,
-                    self.can_cycle_ms
-                ));
+                self.log(trf!("CAN-Ausgabe gestartet: PCAN-USB {channel}, {kbit} kBit/s, ab ID 0x{id}, alle {ms} ms", channel = self.can_channel, kbit = self.can_baud / 1000, id = format!("{:X}", self.can_base_id), ms = self.can_cycle_ms));
                 if self.can_exported.as_deref() != Some(self.can_layout_key().as_str()) {
-                    self.log("Hinweis: Die DBC-Datei passt nicht zur aktuellen Belegung – bitte neu exportieren");
+                    self.log(tr("Hinweis: Die DBC-Datei passt nicht zur aktuellen Belegung – bitte neu exportieren"));
                 }
                 self.can = Some(c);
                 self.can_tick();
             }
-            Err(e) => self.log(format!("CAN-Ausgabe fehlgeschlagen: {e}")),
+            Err(e) => self.log(trf!("CAN-Ausgabe fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -2344,8 +2433,8 @@ impl ThermoApp {
             return self.log(p);
         }
         let Some(path) = rfd::FileDialog::new()
-            .set_title("DBC-Datei speichern")
-            .add_filter("CAN-Datenbank (*.dbc)", &["dbc"])
+            .set_title(tr("DBC-Datei speichern"))
+            .add_filter(tr("CAN-Datenbank (*.dbc)"), &["dbc"])
             .set_directory(&self.out_dir)
             .set_file_name("waermebild_studio.dbc")
             .save_file()
@@ -2356,32 +2445,32 @@ impl ThermoApp {
         match std::fs::write(&path, text) {
             Ok(()) => {
                 self.can_exported = Some(self.can_layout_key());
-                self.log(format!("DBC gespeichert: {}", path.display()));
+                self.log(trf!("DBC gespeichert: {path}", path = path.display()));
             }
-            Err(e) => self.log(format!("DBC speichern fehlgeschlagen: {e}")),
+            Err(e) => self.log(trf!("DBC speichern fehlgeschlagen: {e}", e = e)),
         }
     }
 
     fn tab_can(&mut self, ui: &mut egui::Ui) {
-        section(ui, "CAN-Bus (PEAK PCAN-USB)");
+        section(ui, tr("CAN-Bus (PEAK PCAN-USB)"));
         let running = self.can.is_some();
         ui.add_enabled_ui(!running, |ui| {
             egui::Grid::new("can_cfg").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                ui.label("Kanal");
+                ui.label(tr("Kanal"));
                 egui::ComboBox::from_id_salt("can_ch").width(130.0).selected_text(format!("PCAN-USB {}", self.can_channel)).show_ui(ui, |ui| {
                     for c in 1..=8u8 {
                         ui.selectable_value(&mut self.can_channel, c, format!("PCAN-USB {c}"));
                     }
                 });
                 ui.end_row();
-                ui.label("Baudrate");
-                egui::ComboBox::from_id_salt("can_baud").width(130.0).selected_text(format!("{} kBit/s", self.can_baud / 1000)).show_ui(ui, |ui| {
+                ui.label(tr("Baudrate"));
+                egui::ComboBox::from_id_salt("can_baud").width(130.0).selected_text(trf!("{kbit} kBit/s", kbit = self.can_baud / 1000)).show_ui(ui, |ui| {
                     for (b, _) in can::BAUDRATES {
-                        ui.selectable_value(&mut self.can_baud, *b, format!("{} kBit/s", b / 1000));
+                        ui.selectable_value(&mut self.can_baud, *b, trf!("{kbit} kBit/s", kbit = b / 1000));
                     }
                 });
                 ui.end_row();
-                ui.label("Basis-ID (hex)");
+                ui.label(tr("Basis-ID (hex)"));
                 ui.horizontal(|ui| {
                     ui.label("0x");
                     let r = ui.add(egui::TextEdit::singleline(&mut self.can_id_text).desired_width(80.0).char_limit(8));
@@ -2395,28 +2484,28 @@ impl ThermoApp {
                     }
                 });
                 ui.end_row();
-                ui.label("ID-Format");
-                ui.checkbox(&mut self.can_extended, "Extended (29 Bit)");
+                ui.label(tr("ID-Format"));
+                ui.checkbox(&mut self.can_extended, tr("Extended (29 Bit)"));
                 ui.end_row();
-                ui.label("Zykluszeit");
+                ui.label(tr("Zykluszeit"));
                 ui.add(egui::DragValue::new(&mut self.can_cycle_ms).range(10..=10000).speed(1.0).suffix(" ms"));
                 ui.end_row();
             });
         });
         if let Some(p) = self.can_id_problem() {
-            ui.label(RichText::new(p).small().color(REC));
+            ui.label(RichText::new(p).small().color(colors().error));
         }
-        let t = if let Some(c) = &self.can { format!("⏹ CAN-Ausgabe beenden ({} gesendet)", c.sent()) } else { "🚌 CAN-Ausgabe starten".into() };
+        let t = if let Some(c) = &self.can { trf!("⏹ CAN-Ausgabe beenden ({n} gesendet)", n = c.sent()) } else { tr("🚌 CAN-Ausgabe starten").into() };
         if ui.add(big_button(&t, running)).clicked() {
             self.toggle_can();
         }
         if let Some(c) = &self.can {
             if c.errors() > 0 {
-                ui.label(RichText::new(format!("{} Sendefehler – zuletzt: {}", c.errors(), c.last_error())).small().color(REC));
+                ui.label(RichText::new(trf!("{n} Sendefehler – zuletzt: {last}", n = c.errors(), last = c.last_error())).small().color(colors().error));
             }
         }
 
-        section(ui, "Belegung");
+        section(ui, tr("Belegung"));
         let msgs = self.can_layout();
         egui::Grid::new("can_layout").num_columns(2).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
             for m in &msgs {
@@ -2427,53 +2516,59 @@ impl ThermoApp {
             }
         });
         ui.label(
-            RichText::new("Je Botschaft 8 Byte = 4 Werte, signed 16 Bit, Intel (Little Endian), Faktor 0,1, Einheit °C (unabhängig von der Anzeige-Einheit). 0x8000 = kein Wert. Punkte belegen einen Wert, Bereiche und Linien drei (Max, Mittel, Min). Differenzen haben die Einheit K. Auch bei Standbild werden die Live-Werte gesendet.")
+            RichText::new(tr("Je Botschaft 8 Byte = 4 Werte, signed 16 Bit, Intel (Little Endian), Faktor 0,1, Einheit °C (unabhängig von der Anzeige-Einheit). 0x8000 = kein Wert. Punkte belegen einen Wert, Bereiche und Linien drei (Max, Mittel, Min). Differenzen haben die Einheit K. Auch bei Standbild werden die Live-Werte gesendet."))
                 .small()
-                .color(MUTED),
+                .color(colors().muted),
         );
 
-        section(ui, "DBC-Datei");
+        section(ui, tr("DBC-Datei"));
         let fresh = self.can_exported.as_deref() == Some(self.can_layout_key().as_str());
-        if ui.button("💾 DBC exportieren …").clicked() {
+        if ui.button(tr("💾 DBC exportieren …")).clicked() {
             self.export_dbc();
         }
         if !fresh {
             ui.label(
                 RichText::new(if self.can_exported.is_some() {
-                    "Belegung geändert (Messwerkzeuge, ID oder Zykluszeit) – DBC bitte neu exportieren."
+                    tr("Belegung geändert (Messwerkzeuge, ID oder Zykluszeit) – DBC bitte neu exportieren.")
                 } else {
-                    "Noch nicht exportiert."
+                    tr("Noch nicht exportiert.")
                 })
                 .small()
-                .color(ACCENT),
+                .color(colors().accent),
             );
         } else {
-            ui.label(RichText::new("DBC passt zur aktuellen Belegung.").small().color(Color32::from_rgb(80, 220, 120)));
+            ui.label(RichText::new(tr("DBC passt zur aktuellen Belegung.")).small().color(colors().ok));
         }
-        ui.label(RichText::new("Tipp: Messwerkzeuge erst setzen, dann DBC exportieren. Hinzufügen, Löschen oder Umbenennen verschiebt die Belegung.").small().color(MUTED));
+        ui.label(RichText::new(tr("Tipp: Messwerkzeuge erst setzen, dann DBC exportieren. Hinzufügen, Löschen oder Umbenennen verschiebt die Belegung.")).small().color(colors().muted));
     }
 
     // ------------------------------------------------------------ network stream
 
     fn toggle_stream(&mut self) {
         if self.stream.take().is_some() {
-            self.log("Netzwerk-Stream beendet");
+            self.log(tr("Netzwerk-Stream beendet"));
             return;
         }
         match StreamServer::start(self.stream_port, self.stream_network, self.egui_ctx.clone()) {
             Ok(s) => {
                 s.set_password(self.remote_password());
                 let url = s.urls().first().cloned().unwrap_or_default();
-                self.log(format!("Netzwerk-Stream gestartet: {url}"));
+                self.log(trf!("Netzwerk-Stream gestartet: {url}", url = url));
                 self.stream = Some(s);
                 self.stream_last = None;
             }
-            Err(e) => self.log(format!("Netzwerk-Stream fehlgeschlagen: {e}")),
+            Err(e) => self.log(trf!("Netzwerk-Stream fehlgeschlagen: {e}", e = e)),
         }
     }
 
     /// Current values for the web page (/werte.json).
+    /// Texts in it stay German, whatever is chosen: other programs may read them, and the web
+    /// pages translate them themselves.
     fn stream_json(&self) -> String {
+        lang::neutral(|| self.stream_json_text())
+    }
+
+    fn stream_json_text(&self) -> String {
         let u = self.unit;
         let n = |c: f32| json_num(u.from_c(c));
         let mut tools = Vec::new();
@@ -2523,6 +2618,10 @@ impl ThermoApp {
 
     /// Settings and tools for the control page (/api/zustand).
     fn remote_state_json(&self) -> String {
+        lang::neutral(|| self.remote_state_text())
+    }
+
+    fn remote_state_text(&self) -> String {
         let u = self.unit;
         let (w, h) = self.frame_size();
         let b = |v: bool| if v { "true" } else { "false" };
@@ -2707,11 +2806,11 @@ impl ThermoApp {
                     _ => return,
                 };
                 if !self.tool_room() {
-                    return self.log(format!("Fernsteuerung: mehr als {MAX_TOOLS} Messwerkzeuge sind nicht möglich"));
+                    return self.log(trf!("Fernsteuerung: mehr als {MAX_TOOLS} Messwerkzeuge sind nicht möglich", MAX_TOOLS = MAX_TOOLS));
                 }
                 let id = self.add_tool(shape);
                 self.selected_tool = Some(id);
-                self.log("Messwerkzeug über die Fernsteuerung gesetzt");
+                self.log(tr("Messwerkzeug über die Fernsteuerung gesetzt"));
             }
             "werkzeug" => {
                 let Some(id) = c.num("id").map(|v| v as u32) else { return };
@@ -2822,11 +2921,11 @@ impl ThermoApp {
             if let Some(e) = failed {
                 self.video = None;
                 self.stop_video(); // closes the table of values
-                self.alert(format!("Video-Aufnahme abgebrochen: {e}"));
+                self.alert(trf!("Video-Aufnahme abgebrochen: {e}", e = e));
             }
             if stop {
                 self.stop_video();
-                self.log("Video beendet: Bildgröße geändert");
+                self.log(tr("Video beendet: Bildgröße geändert"));
             }
         }
         // interval photos
@@ -2840,16 +2939,16 @@ impl ThermoApp {
                 self.interval.failed += 1;
                 if self.interval.failed >= 3 {
                     self.interval.active = false;
-                    self.alert(format!("Intervall-Serie nach {} Fotos abgebrochen, dreimal kein Foto möglich: {e}", self.interval.count));
+                    self.alert(trf!("Intervall-Serie nach {photos} abgebrochen, dreimal kein Foto möglich: {e}", photos = lang::photos(self.interval.count), e = e));
                 } else {
-                    self.log(format!("⚠ Intervall-Foto fehlgeschlagen: {e}"));
+                    self.log(trf!("⚠ Intervall-Foto fehlgeschlagen: {e}", e = e));
                 }
             } else {
                 self.interval.failed = 0;
             }
             if self.interval.active && self.interval.max_count > 0 && self.interval.count >= self.interval.max_count {
                 self.interval.active = false;
-                self.log(format!("Intervall-Serie fertig: {} Fotos", self.interval.count));
+                self.log(trf!("Intervall-Serie fertig: {photos}", photos = lang::photos(self.interval.count)));
             }
         }
     }
@@ -2857,7 +2956,7 @@ impl ThermoApp {
     // ------------------------------------------------------------ saving
 
     fn save_photo_to(&mut self, dir: &std::path::Path, base: &str) -> Result<String, String> {
-        let Some(f) = self.frame.clone() else { return Err("noch kein Bild".into()) };
+        let Some(f) = self.frame.clone() else { return Err(tr("noch kein Bild").into()) };
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let base = free_base(dir, base, &[".png", ".tcraw", ".tcraw.txt", "_temperaturen.csv"]);
         let img = self.render_capture(self.photo_scale, self.photo_marks);
@@ -2882,8 +2981,8 @@ impl ThermoApp {
             Ok(dir) => {
                 let base = timestamp_name("foto");
                 match self.save_photo_to(&dir, &base) {
-                    Ok(p) => self.log(format!("Foto gespeichert: {p}")),
-                    Err(e) => self.alert(format!("Foto fehlgeschlagen: {e}")),
+                    Ok(p) => self.log(trf!("Foto gespeichert: {p}", p = p)),
+                    Err(e) => self.alert(trf!("Foto fehlgeschlagen: {e}", e = e)),
                 }
             }
             Err(e) => self.alert(e),
@@ -2893,7 +2992,7 @@ impl ThermoApp {
     fn toggle_interval(&mut self) {
         if self.interval.active {
             self.interval.active = false;
-            self.log(format!("Intervall-Fotos gestoppt ({} Fotos)", self.interval.count));
+            self.log(trf!("Intervall-Fotos gestoppt ({photos})", photos = lang::photos(self.interval.count)));
             return;
         }
         match self.recording_dir() {
@@ -2904,7 +3003,7 @@ impl ThermoApp {
                 self.interval.failed = 0;
                 self.interval.active = true;
                 self.interval.next_at = Instant::now();
-                self.log(format!("Intervall-Fotos alle {} s → {}", fmt_num(self.interval.every_s, 1), folder.display()));
+                self.log(trf!("Intervall-Fotos alle {secs} s → {folder}", secs = fmt_num(self.interval.every_s, 1), folder = folder.display()));
             }
             Err(e) => self.alert(e),
         }
@@ -2925,17 +3024,17 @@ impl ThermoApp {
         match VideoRecorder::start(path.clone(), size.0, size.1) {
             Ok(v) => {
                 self.video = Some(v);
-                self.log(format!("Video-Aufnahme gestartet: {}", path.display()));
+                self.log(trf!("Video-Aufnahme gestartet: {path}", path = path.display()));
                 if self.video_with_csv {
                     let ids = self.csv_ids();
                     let header = self.csv_header(&ids);
                     match CsvLogger::create(dir.join(format!("{base}_messwerte.csv")), &header, &self.csv_style()) {
                         Ok(l) => self.video_csv = Some((l, ids)),
-                        Err(e) => self.log(format!("Messwert-Datei: {e}")),
+                        Err(e) => self.log(trf!("Messwert-Datei: {e}", e = e)),
                     }
                 }
             }
-            Err(e) => self.alert(format!("Video fehlgeschlagen: {e}")),
+            Err(e) => self.alert(trf!("Video fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -2946,25 +3045,28 @@ impl ThermoApp {
             match v.finish() {
                 Ok(()) => {
                     let first = parts.first().map(|p| p.display().to_string()).unwrap_or_default();
-                    let more = if parts.len() > 1 { format!(" in {} Teilen", parts.len()) } else { String::new() };
-                    self.log(format!("Video gespeichert ({frames} Bilder{more}): {first}"));
+                    self.log(if parts.len() > 1 {
+                        trf!("Video gespeichert ({frames} in {parts} Teilen): {path}", frames = lang::pictures(frames), parts = parts.len(), path = first)
+                    } else {
+                        trf!("Video gespeichert ({frames}): {path}", frames = lang::pictures(frames), path = first)
+                    });
                     if dropped > 0 {
-                        self.log(format!("{dropped} Bilder ausgelassen, weil der PC nicht nachkam"));
+                        self.log(trf!("{dropped} ausgelassen, weil der PC nicht nachkam", dropped = lang::pictures(dropped)));
                     }
                 }
-                Err(e) => self.alert(format!("Video-Fehler: {e}")),
+                Err(e) => self.alert(trf!("Video-Fehler: {e}", e = e)),
             }
         }
         if let Some((l, _)) = self.video_csv.take() {
             if let Err(e) = l.finish() {
-                self.alert(format!("Messwerte zum Video unvollständig: {e}"));
+                self.alert(trf!("Messwerte zum Video unvollständig: {e}", e = e));
             }
         }
     }
 
     fn toggle_raw(&mut self) {
         if self.raw_rec.is_some() {
-            self.stop_raw_recording("gestoppt");
+            self.stop_raw_recording(tr("gestoppt"));
             return;
         }
         let dir = match self.recording_dir() {
@@ -2979,9 +3081,9 @@ impl ThermoApp {
                 self.raw_settled = false;
                 self.raw_began = chrono::Local::now();
                 self.write_sidecar(&path, self.raw_began);
-                self.log(format!("Rohdaten-Aufzeichnung gestartet: {}", path.display()));
+                self.log(trf!("Rohdaten-Aufzeichnung gestartet: {path}", path = path.display()));
             }
-            Err(e) => self.alert(format!("Rohdaten-Aufzeichnung fehlgeschlagen: {e}")),
+            Err(e) => self.alert(trf!("Rohdaten-Aufzeichnung fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -2989,20 +3091,20 @@ impl ThermoApp {
         // once more: tools and emission values as they were at the end
         self.settle_sidecar();
         if let Some(r) = self.raw_rec.take() {
-            let msg = format!("Rohdaten-Aufzeichnung {why}: {} Bilder, {}", r.frames, r.path.display());
+            let msg = trf!("Rohdaten-Aufzeichnung {why}: {frames}, {path}", why = why, frames = lang::pictures(r.frames), path = r.path.display());
             match r.finish() {
                 Ok(()) => self.log(msg),
-                Err(e) => self.alert(format!("{msg} – die letzten Bilder fehlen: {e}")),
+                Err(e) => self.alert(trf!("{msg} – die letzten Bilder fehlen: {e}", msg = msg, e = e)),
             }
         }
     }
 
     fn stop_logger(&mut self) {
         if let Some((l, _)) = self.logger.take() {
-            let msg = format!("Protokoll beendet: {} Zeilen, {}", l.rows, l.path.display());
+            let msg = trf!("Protokoll beendet: {rows}, {path}", rows = lang::rows(l.rows), path = l.path.display());
             match l.finish() {
                 Ok(()) => self.log(msg),
-                Err(e) => self.alert(format!("{msg} – die letzten Zeilen fehlen: {e}")),
+                Err(e) => self.alert(trf!("{msg} – die letzten Zeilen fehlen: {e}", msg = msg, e = e)),
             }
         }
     }
@@ -3022,9 +3124,9 @@ impl ThermoApp {
             Ok(l) => {
                 self.logger = Some((l, ids));
                 self.last_log = None;
-                self.log(format!("Temperatur-Protokoll gestartet: {}", path.display()));
+                self.log(trf!("Temperatur-Protokoll gestartet: {path}", path = path.display()));
             }
-            Err(e) => self.alert(format!("Protokoll fehlgeschlagen: {e}")),
+            Err(e) => self.alert(trf!("Protokoll fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -3039,6 +3141,13 @@ impl ThermoApp {
         chrono::Local::now() - chrono::Duration::milliseconds((self.now_s() * 1000.0).round() as i64)
     }
 
+    /// Names of all curves in the language chosen.
+    fn series_names(&self) -> Vec<(u64, String)> {
+        let picture = [(KEY_MAX, tr("Max")), (KEY_MIN, tr("Min")), (KEY_AVG, tr("Mittel")), (KEY_CENTER, tr("Mitte"))];
+        let tools = self.tools.iter().flat_map(|t| tool_series(t, &t.reading)).map(|s| (s.0, s.1));
+        picture.into_iter().map(|(k, n)| (k, n.to_string())).chain(tools).collect()
+    }
+
     fn export_history(&mut self) {
         let dir = match self.ensure_out_dir() {
             Ok(d) => d,
@@ -3047,8 +3156,10 @@ impl ThermoApp {
         let st = self.csv_style();
         let path = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("verlauf_export"), &[".csv"])));
         let mut header = vec!["Zeit".to_string(), "Millisekunden".to_string()];
+        let names = lang::neutral(|| self.series_names());
         for s in self.history.series.iter().filter(|s| !s.gone) {
-            header.push(st.text(&format!("{} [{}]", s.name, s.unit(self.unit))));
+            let name = names.iter().find(|n| n.0 == s.key).map_or(&s.name, |n| &n.1);
+            header.push(st.text(&format!("{name} [{}]", s.unit(self.unit))));
         }
         match CsvLogger::create(path.clone(), &header, &st) {
             Ok(mut l) => {
@@ -3065,16 +3176,16 @@ impl ThermoApp {
                         row.push(s.values.get(i).map(|v| st.num(s.conv(self.unit, *v), 2)).unwrap_or_default());
                     }
                     if let Err(e) = l.row(&row, &st) {
-                        return self.alert(format!("Export abgebrochen: {e}"));
+                        return self.alert(trf!("Export abgebrochen: {e}", e = e));
                     }
                 }
                 let n = l.rows;
                 match l.finish() {
-                    Ok(()) => self.log(format!("Verlauf exportiert ({n} Zeilen): {}", path.display())),
-                    Err(e) => self.alert(format!("Export unvollständig: {e}")),
+                    Ok(()) => self.log(trf!("Verlauf exportiert ({n}): {path}", n = lang::rows(n), path = path.display())),
+                    Err(e) => self.alert(trf!("Export unvollständig: {e}", e = e)),
                 }
             }
-            Err(e) => self.log(format!("Export fehlgeschlagen: {e}")),
+            Err(e) => self.log(trf!("Export fehlgeschlagen: {e}", e = e)),
         }
     }
 
@@ -3082,6 +3193,7 @@ impl ThermoApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let mut fits = true;
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
@@ -3091,16 +3203,16 @@ impl ThermoApp {
                 let c = self.pal_lut[(f * 255.0) as usize];
                 p.circle_filled(r.center(), 13.0 * (1.0 - f * 0.85), c);
             }
-            ui.label(RichText::new("Wärmebild-Studio").size(19.0).strong().color(Color32::WHITE));
+            ui.label(RichText::new("Wärmebild-Studio").size(19.0).strong().color(colors().strong));
             ui.add_space(14.0);
             ui.separator();
-            ui.label(RichText::new("Quelle").color(MUTED));
-            let names: Vec<String> = std::iter::once("Demo (ohne Kamera)".to_string())
-                .chain(self.devices.iter().map(|d| if d.thermal { format!("🌡 {}", d.name) } else { d.name.clone() }))
+            ui.label(RichText::new(tr("Quelle")).color(colors().muted));
+            let names: Vec<String> = std::iter::once(tr("Demo (ohne Kamera)").to_string())
+                .chain(self.devices.iter().map(|d| if d.thermal { format!("🌡 {}", lang::camera(&d.name)) } else { lang::camera(&d.name) }))
                 .collect();
             let sel = self.selected_src.min(names.len() - 1);
             let shown = match &self.source {
-                Source::Playback(_) => "📂 Datei-Auswertung".to_string(),
+                Source::Playback(_) => tr("📂 Datei-Auswertung").to_string(),
                 _ => names[sel].clone(),
             };
             egui::ComboBox::from_id_salt("source")
@@ -3112,11 +3224,11 @@ impl ThermoApp {
                     }
                 });
             let connected = !matches!(self.source, Source::None) || self.outage.is_some();
-            if ui.button(if connected { "⏏ Trennen" } else { "🔌 Verbinden" }).clicked() {
+            if ui.button(if connected { tr("⏏ Trennen") } else { tr("🔌 Verbinden") }).clicked() {
                 if connected {
                     self.stop_source();
-                    self.status = "Getrennt".into();
-                    self.log("Quelle getrennt");
+                    self.status = Status::Disconnected;
+                    self.log(tr("Quelle getrennt"));
                 } else if self.selected_src == 0 {
                     self.start_demo(&ctx);
                 } else if let Some(d) = self.devices.get(self.selected_src - 1).cloned() {
@@ -3125,51 +3237,72 @@ impl ThermoApp {
             }
             let can_probe = !self.probing && !matches!(self.source, Source::Camera(_));
             if ui
-                .add_enabled(can_probe, egui::Button::new(if self.probing { "⏳ Suche …" } else { "🔄 Suchen" }))
-                .on_hover_text("Nach angeschlossenen Kameras suchen")
+                .add_enabled(can_probe, egui::Button::new(if self.probing { tr("⏳ Suche …") } else { tr("🔄 Suchen") }))
+                .on_hover_text(tr("Nach angeschlossenen Kameras suchen"))
                 .clicked()
             {
                 self.probing = true;
                 self.worker.send(CamCmd::Probe);
             }
             if ui
-                .button("📂 Öffnen")
-                .on_hover_text("Gespeicherte Dateien auswerten: Rohdaten-Aufnahme oder Foto (.tcraw), mehrere Fotos einer Intervall-Serie, Temperatur-Tabelle (.csv). Dateien oder Ordner können auch ins Fenster gezogen werden.")
+                .button(tr("📂 Öffnen"))
+                .on_hover_text(tr("Gespeicherte Dateien auswerten: Rohdaten-Aufnahme oder Foto (.tcraw), mehrere Fotos einer Intervall-Serie, Temperatur-Tabelle (.csv). Dateien oder Ordner können auch ins Fenster gezogen werden."))
                 .clicked()
             {
                 self.open_playback();
             }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
-                if ui.add(egui::Button::new("📊 Auswertung").selected(self.show_analysis)).clicked() {
-                    self.show_analysis = !self.show_analysis;
-                }
-                ui.separator();
-                if rec_button(ui, "📡 Stream", self.stream.is_some(), "Live-Bild und Messwerte im Netzwerk freigeben (Browser, VLC, OBS)").clicked() {
-                    self.toggle_stream();
-                }
-                if rec_button(ui, "📝 Protokoll", self.logger.is_some(), "Temperaturverlauf als CSV mitschreiben").clicked() {
-                    self.toggle_logger();
-                }
-                if rec_button(ui, "💾 Rohdaten", self.raw_rec.is_some(), "Alle Rohdaten aufzeichnen – später mit anderem Emissionsgrad auswertbar").clicked() {
-                    self.toggle_raw();
-                }
-                if rec_button(ui, "⏱ Intervall", self.interval.active, "Fotos in festen Abständen").clicked() {
-                    self.toggle_interval();
-                }
-                let vtxt = if let Some(v) = &self.video { format!("⏹ {}", fmt_dur(v.started.elapsed().as_secs())) } else { "⏺ Video".to_string() };
-                if rec_button(ui, &vtxt, self.video.is_some(), "Video (AVI) aufnehmen").clicked() {
-                    self.toggle_video();
-                }
-                if ui
-                    .add(egui::Button::new(RichText::new("📷 Foto").strong()).fill(Color32::from_rgb(60, 66, 80)))
-                    .on_hover_text("Bild speichern (PNG + Rohdaten)")
-                    .clicked()
-                {
-                    self.take_photo();
-                }
-            });
+            // a second row if both groups do not fit side by side
+            let vtxt = self.video_text();
+            let texts = [tr("📷 Foto"), &vtxt, tr("⏱ Intervall"), tr("💾 Rohdaten"), tr("📝 Protokoll"), tr("📡 Stream"), tr("📊 Auswertung")];
+            fits = buttons_width(ui, &texts) + 24.0 <= ui.available_width();
+            if fits {
+                self.record_buttons(ui);
+            }
+        });
+        if !fits {
+            ui.horizontal(|ui| self.record_buttons(ui));
+        }
+    }
+
+    fn video_text(&self) -> String {
+        match &self.video {
+            Some(v) => format!("⏹ {}", fmt_dur(v.started.elapsed().as_secs())),
+            None => tr("⏺ Video").to_string(),
+        }
+    }
+
+    /// Buttons for recording and analysis at the right end of the row.
+    fn record_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            if ui.add(egui::Button::new(tr("📊 Auswertung")).selected(self.show_analysis)).clicked() {
+                self.show_analysis = !self.show_analysis;
+            }
+            ui.separator();
+            if rec_button(ui, tr("📡 Stream"), self.stream.is_some(), tr("Live-Bild und Messwerte im Netzwerk freigeben (Browser, VLC, OBS)")).clicked() {
+                self.toggle_stream();
+            }
+            if rec_button(ui, tr("📝 Protokoll"), self.logger.is_some(), tr("Temperaturverlauf als CSV mitschreiben")).clicked() {
+                self.toggle_logger();
+            }
+            if rec_button(ui, tr("💾 Rohdaten"), self.raw_rec.is_some(), tr("Alle Rohdaten aufzeichnen – später mit anderem Emissionsgrad auswertbar")).clicked() {
+                self.toggle_raw();
+            }
+            if rec_button(ui, tr("⏱ Intervall"), self.interval.active, tr("Fotos in festen Abständen")).clicked() {
+                self.toggle_interval();
+            }
+            let vtxt = self.video_text();
+            if rec_button(ui, &vtxt, self.video.is_some(), tr("Video (AVI) aufnehmen")).clicked() {
+                self.toggle_video();
+            }
+            if ui
+                .add(egui::Button::new(RichText::new(tr("📷 Foto")).strong()).fill(colors().button))
+                .on_hover_text(tr("Bild speichern (PNG + Rohdaten)"))
+                .clicked()
+            {
+                self.take_photo();
+            }
         });
     }
 
@@ -3179,15 +3312,12 @@ impl ThermoApp {
     /// the choice Rechteck / Kreis / Polygon.
     fn area_button(&mut self, ui: &mut egui::Ui) {
         let b = egui::Button::new("").min_size(Vec2::new(40.0, 40.0)).selected(self.mode == ToolMode::Area);
-        let r = ui.add(b).on_hover_text(format!(
-            "Messbereich: {}\nLange drücken oder Rechtsklick: Rechteck, Kreis oder Polygon wählen",
-            self.area_kind.name()
-        ));
-        let col = if self.mode == ToolMode::Area { Color32::WHITE } else { Color32::from_gray(220) };
+        let r = ui.add(b).on_hover_text(trf!("Messbereich: {kind}\nLange drücken oder Rechtsklick: Rechteck, Kreis oder Polygon wählen", kind = self.area_kind.name()));
+        let col = if self.mode == ToolMode::Area { colors().strong } else { colors().text };
         area_icon(ui.painter(), r.rect.shrink(9.0), self.area_kind, col);
         // small corner triangle = has a menu
         let c = r.rect.right_bottom() + Vec2::new(-5.0, -5.0);
-        ui.painter().add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(-6.0, 0.0), c + Vec2::new(0.0, -6.0)], MUTED, Stroke::NONE));
+        ui.painter().add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(-6.0, 0.0), c + Vec2::new(0.0, -6.0)], colors().muted, Stroke::NONE));
 
         let now = ui.input(|i| i.time);
         if r.is_pointer_button_down_on() {
@@ -3218,20 +3348,20 @@ impl ThermoApp {
             .fixed_pos(r.rect.right_top() + Vec2::new(6.0, 0.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0, Color32::from_gray(70)))
+                    .fill(colors().panel)
+                    .stroke(Stroke::new(1.0, colors().border))
                     .corner_radius(6.0)
                     .inner_margin(6.0)
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Messbereich").small().color(MUTED));
+                        ui.label(RichText::new(tr("Messbereich")).small().color(colors().muted));
                         for k in [AreaKind::Rect, AreaKind::Circle, AreaKind::Poly] {
                             let sel = self.area_kind == k;
                             let (row, resp) = ui.allocate_exact_size(Vec2::new(150.0, 30.0), Sense::click());
                             if resp.hovered() || sel {
-                                ui.painter().rect_filled(row, 4.0, if sel { ACCENT.gamma_multiply(0.35) } else { CARD });
+                                ui.painter().rect_filled(row, 4.0, if sel { ACCENT.gamma_multiply(0.35) } else { colors().card });
                             }
-                            area_icon(ui.painter(), Rect::from_min_size(row.min + Vec2::new(6.0, 5.0), Vec2::new(20.0, 20.0)), k, Color32::WHITE);
-                            ui.painter().text(row.left_center() + Vec2::new(34.0, 0.0), Align2::LEFT_CENTER, k.name(), FontId::proportional(14.0), Color32::WHITE);
+                            area_icon(ui.painter(), Rect::from_min_size(row.min + Vec2::new(6.0, 5.0), Vec2::new(20.0, 20.0)), k, colors().strong);
+                            ui.painter().text(row.left_center() + Vec2::new(34.0, 0.0), Align2::LEFT_CENTER, k.name(), FontId::proportional(14.0), colors().strong);
                             if resp.clicked() {
                                 self.area_kind = k;
                                 self.mode = ToolMode::Area;
@@ -3249,80 +3379,89 @@ impl ThermoApp {
         }
     }
 
-    fn tool_bar(&mut self, ui: &mut egui::Ui) {
+    /// Height of the tools in one column.
+    const TOOLS_HEIGHT: f32 = 588.0;
+
+    /// `columns`: 1, or 2 where the window is too low for all tools below each other.
+    fn tool_bar(&mut self, ui: &mut egui::Ui, columns: usize) {
         ui.add_space(6.0);
-        ui.vertical_centered(|ui| {
-            let items = [
-                (ToolMode::Select, "☝", "Auswählen / Verschieben\nRechtsklick löscht ein Werkzeug"),
-                (ToolMode::Spot, "+", "Messpunkt setzen (Klick ins Bild)"),
-                (ToolMode::Area, "⬜", "Messbereich aufziehen"),
-                (ToolMode::Line, "╱", "Messlinie ziehen (Profil)"),
-            ];
-            for (m, icon, tip) in items {
-                if m == ToolMode::Area {
-                    self.area_button(ui);
-                    continue;
+        let mut first = 0;
+        for (n, group) in [4, 3, 3, 2].into_iter().enumerate() {
+            if n > 0 {
+                ui.add_space(if columns == 1 { 8.0 } else { 2.0 });
+                ui.separator();
+                if n < 3 && columns == 1 {
+                    ui.add_space(4.0);
                 }
+            }
+            if columns == 1 {
+                ui.vertical_centered(|ui| (first..first + group).for_each(|i| self.tool_button(ui, i)));
+            } else {
+                for row in (first..first + group).step_by(columns) {
+                    ui.horizontal(|ui| (row..(row + columns).min(first + group)).for_each(|i| self.tool_button(ui, i)));
+                }
+            }
+            first += group;
+        }
+    }
+
+    fn tool_button(&mut self, ui: &mut egui::Ui, i: usize) {
+        let modes = [
+            (ToolMode::Select, "☝", tr("Auswählen / Verschieben\nRechtsklick löscht ein Werkzeug")),
+            (ToolMode::Spot, "+", tr("Messpunkt setzen (Klick ins Bild)")),
+            (ToolMode::Area, "⬜", tr("Messbereich aufziehen")),
+            (ToolMode::Line, "╱", tr("Messlinie ziehen (Profil)")),
+        ];
+        let small = |icon: &str, size: f32| egui::Button::new(RichText::new(icon).size(size)).min_size(Vec2::new(40.0, 34.0));
+        let mark = |ui: &mut egui::Ui, icon: &str, tip: &str, on: &mut bool, col: Color32| {
+            let text = RichText::new(icon).size(17.0).color(if *on { col } else { colors().muted });
+            if ui.add(egui::Button::new(text).min_size(Vec2::new(40.0, 34.0)).selected(*on)).on_hover_text(tip).clicked() {
+                *on = !*on;
+            }
+        };
+        match i {
+            2 => self.area_button(ui),
+            0..=3 => {
+                let (m, icon, tip) = modes[i];
                 let b = egui::Button::new(RichText::new(icon).size(20.0)).min_size(Vec2::new(40.0, 40.0)).selected(self.mode == m);
                 if ui.add(b).on_hover_text(tip).clicked() {
                     self.mode = m;
                 }
             }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            let toggles: [(&str, &str, bool, Color32); 3] = [
-                ("▲", "Heißesten Punkt anzeigen", self.show_max, HOT),
-                ("▼", "Kältesten Punkt anzeigen", self.show_min, COLD),
-                ("⊕", "Bildmitte anzeigen", self.show_center, Color32::WHITE),
-            ];
-            for (i, (icon, tip, on, col)) in toggles.into_iter().enumerate() {
-                let b = egui::Button::new(RichText::new(icon).size(17.0).color(if on { col } else { MUTED }))
-                    .min_size(Vec2::new(40.0, 34.0))
-                    .selected(on);
-                if ui.add(b).on_hover_text(tip).clicked() {
-                    match i {
-                        0 => self.show_max = !self.show_max,
-                        1 => self.show_min = !self.show_min,
-                        _ => self.show_center = !self.show_center,
+            4 => mark(ui, "▲", tr("Heißesten Punkt anzeigen"), &mut self.show_max, colors().hot),
+            5 => mark(ui, "▼", tr("Kältesten Punkt anzeigen"), &mut self.show_min, colors().cold),
+            6 => mark(ui, "⊕", tr("Bildmitte anzeigen"), &mut self.show_center, colors().strong),
+            7 => {
+                let text = RichText::new(if self.frozen { "▶" } else { "⏸" }).size(18.0).color(if self.frozen { colors().accent } else { colors().text });
+                let b = egui::Button::new(text).min_size(Vec2::new(40.0, 34.0)).selected(self.frozen);
+                if ui.add(b).on_hover_text(if self.frozen { tr("Live-Bild fortsetzen") } else { tr("Standbild – Bild anhalten zum genauen Auswerten") }).clicked() {
+                    self.set_frozen(!self.frozen);
+                }
+            }
+            8 => {
+                if ui.add(small("⟳", 18.0)).on_hover_text(tr("Bild um 90° drehen")).clicked() {
+                    self.rotation = (self.rotation + 1) % 4;
+                }
+            }
+            9 => {
+                if ui.add(small("⇋", 18.0).selected(self.flip_h)).on_hover_text(tr("Spiegeln")).clicked() {
+                    self.flip_h = !self.flip_h;
+                }
+            }
+            10 => {
+                if ui.add(small("🗑", 17.0)).on_hover_text(tr("Alle Messwerkzeuge löschen")).clicked() {
+                    let ids: Vec<u32> = self.tools.iter().map(|t| t.id).collect();
+                    for id in ids {
+                        self.remove_tool(id);
                     }
                 }
             }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            let frz = egui::Button::new(RichText::new(if self.frozen { "▶" } else { "⏸" }).size(18.0).color(if self.frozen { ACCENT } else { Color32::from_gray(220) }))
-                .min_size(Vec2::new(40.0, 34.0))
-                .selected(self.frozen);
-            if ui.add(frz).on_hover_text(if self.frozen { "Live-Bild fortsetzen" } else { "Standbild – Bild anhalten zum genauen Auswerten" }).clicked() {
-                self.set_frozen(!self.frozen);
-            }
-            if ui.add(egui::Button::new(RichText::new("⟳").size(18.0)).min_size(Vec2::new(40.0, 34.0))).on_hover_text("Bild um 90° drehen").clicked() {
-                self.rotation = (self.rotation + 1) % 4;
-            }
-            if ui
-                .add(egui::Button::new(RichText::new("⇋").size(18.0)).min_size(Vec2::new(40.0, 34.0)).selected(self.flip_h))
-                .on_hover_text("Spiegeln")
-                .clicked()
-            {
-                self.flip_h = !self.flip_h;
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            if ui.add(egui::Button::new(RichText::new("🗑").size(17.0)).min_size(Vec2::new(40.0, 34.0))).on_hover_text("Alle Messwerkzeuge löschen").clicked() {
-                let ids: Vec<u32> = self.tools.iter().map(|t| t.id).collect();
-                for id in ids {
-                    self.remove_tool(id);
+            _ => {
+                if ui.add(small("❓", 17.0).selected(self.show_help)).on_hover_text(tr("Hilfe und Tastenkürzel (F1)")).clicked() {
+                    self.show_help = !self.show_help;
                 }
             }
-            if ui
-                .add(egui::Button::new(RichText::new("❓").size(17.0)).min_size(Vec2::new(40.0, 34.0)).selected(self.show_help))
-                .on_hover_text("Hilfe und Tastenkürzel (F1)")
-                .clicked()
-            {
-                self.show_help = !self.show_help;
-            }
-        });
+        }
     }
 
     // ------------------------------------------------------------ UI: image
@@ -3345,7 +3484,7 @@ impl ThermoApp {
         if let Some(tex) = &self.texture {
             painter.image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
-            painter.text(img_rect.center(), Align2::CENTER_CENTER, "Kein Bild – bitte Quelle wählen", FontId::proportional(18.0), MUTED);
+            painter.text(img_rect.center(), Align2::CENTER_CENTER, tr("Kein Bild – bitte Quelle wählen"), FontId::proportional(18.0), Color32::from_gray(170));
         }
         let sx = img_rect.width() / fw as f32;
         let sy = img_rect.height() / fh as f32;
@@ -3463,7 +3602,7 @@ impl ThermoApp {
                             t.shape = Shape::Area { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1) };
                         }
                         let name = t.name.clone();
-                        self.log(format!("Messwerkzeug {name} hinzugefügt"));
+                        self.log(trf!("Messwerkzeug {name} hinzugefügt", name = name));
                     }
                 }
             }
@@ -3506,7 +3645,7 @@ impl ThermoApp {
                 let id = self.add_tool(Shape::poly(&pts));
                 self.selected_tool = Some(id);
                 let name = self.tools.last().map(|t| t.name.clone()).unwrap_or_default();
-                self.log(format!("Messwerkzeug {name} hinzugefügt ({} Ecken)", pts.len()));
+                self.log(trf!("Messwerkzeug {name} hinzugefügt ({n} Ecken)", name = name, n = pts.len()));
             }
         }
         if resp.clicked() && !drafting {
@@ -3518,7 +3657,7 @@ impl ThermoApp {
                         let id = self.add_tool(Shape::Spot { x: ip.0.round(), y: ip.1.round() });
                         self.selected_tool = Some(id);
                         let name = self.tools.last().map(|t| t.name.clone()).unwrap_or_default();
-                        self.log(format!("Messpunkt {name} gesetzt"));
+                        self.log(trf!("Messpunkt {name} gesetzt", name = name));
                     }
                 } else {
                     self.selected_tool = h;
@@ -3544,6 +3683,7 @@ impl ThermoApp {
             let st = Stroke::new(if sel { 2.5 } else { 1.6 }, col);
             let shadow = Stroke::new(if sel { 4.5 } else { 3.5 }, Color32::from_black_alpha(140));
             let label = tool_label(t, self.unit);
+            let text = if col == REC { theme::ALARM_TEXT } else { col };
             match t.shape {
                 Shape::Spot { x, y } => {
                     let c = to_screen(x, y);
@@ -3553,14 +3693,14 @@ impl ThermoApp {
                         painter.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 3.0)], s);
                         painter.line_segment([c + Vec2::new(0.0, 3.0), c + Vec2::new(0.0, 10.0)], s);
                     }
-                    label_box(&painter, c + Vec2::new(12.0, -12.0), &label, col, &font);
+                    label_box(&painter, c + Vec2::new(12.0, -12.0), &label, text, &font);
                 }
                 Shape::Area { x0, y0, x1, y1 } => {
                     let r = Rect::from_two_pos(to_screen(x0, y0) - Vec2::new(sx, sy) * 0.5, to_screen(x1, y1) + Vec2::new(sx, sy) * 0.5);
                     painter.rect_stroke(r, 0.0, shadow, StrokeKind::Middle);
                     painter.rect_stroke(r, 0.0, st, StrokeKind::Middle);
                     extreme_marks(&painter, t, col, &to_screen);
-                    label_box(&painter, r.left_top() + Vec2::new(0.0, -22.0), &label, col, &font);
+                    label_box(&painter, r.left_top() + Vec2::new(0.0, -22.0), &label, text, &font);
                 }
                 Shape::Line { x0, y0, x1, y1 } => {
                     let (a, b) = (to_screen(x0, y0), to_screen(x1, y1));
@@ -3569,14 +3709,14 @@ impl ThermoApp {
                     painter.circle_filled(a, 3.0, col);
                     painter.circle_filled(b, 3.0, col);
                     extreme_marks(&painter, t, col, &to_screen);
-                    label_box(&painter, a + Vec2::new(0.0, 8.0), &label, col, &font);
+                    label_box(&painter, a + Vec2::new(0.0, 8.0), &label, text, &font);
                 }
                 Shape::Circle { cx, cy, r } => {
                     let c = to_screen(cx, cy);
                     painter.circle_stroke(c, r * sx, shadow);
                     painter.circle_stroke(c, r * sx, st);
                     extreme_marks(&painter, t, col, &to_screen);
-                    label_box(&painter, c + Vec2::new(-r * sx, -r * sx - 22.0), &label, col, &font);
+                    label_box(&painter, c + Vec2::new(-r * sx, -r * sx - 22.0), &label, text, &font);
                 }
                 Shape::Poly { .. } => {
                     let pts: Vec<Pos2> = t.shape.corners().iter().map(|p| to_screen(p.0, p.1)).collect();
@@ -3584,7 +3724,7 @@ impl ThermoApp {
                     painter.add(egui::Shape::closed_line(pts.clone(), st));
                     extreme_marks(&painter, t, col, &to_screen);
                     let (x0, y0, _, _) = t.shape.bbox();
-                    label_box(&painter, to_screen(x0, y0) + Vec2::new(0.0, -22.0), &label, col, &font);
+                    label_box(&painter, to_screen(x0, y0) + Vec2::new(0.0, -22.0), &label, text, &font);
                 }
                 Shape::Delta { a, b } => {
                     let mid = |id: u32| {
@@ -3593,7 +3733,7 @@ impl ThermoApp {
                     };
                     if let (Some(p), Some(q)) = (mid(a), mid(b)) {
                         painter.extend(egui::Shape::dashed_line(&[p, q], Stroke::new(1.2, col), 5.0, 4.0));
-                        label_box(&painter, p + (q - p) * 0.5 + Vec2::new(4.0, -10.0), &label, col, &font);
+                        label_box(&painter, p + (q - p) * 0.5 + Vec2::new(4.0, -10.0), &label, text, &font);
                     }
                 }
             }
@@ -3642,58 +3782,69 @@ impl ThermoApp {
                 let (x, y) = (ip.0.round().clamp(0.0, w as f32 - 1.0) as usize, ip.1.round().clamp(0.0, h as f32 - 1.0) as usize);
                 let v = self.temps.get(y * w + x).copied().unwrap_or(f32::NAN);
                 let txt = format!("{}  ({}, {})", fmt_t(v, self.unit), x, y);
-                label_box(&painter, p + Vec2::new(16.0, 16.0), &txt, Color32::WHITE, &FontId::proportional(14.0));
+                let font = FontId::proportional(14.0);
+                // stays beside the colour scale
+                let right = area.right() - painter.layout_no_wrap(txt.clone(), font.clone(), Color32::WHITE).size().x - 6.0;
+                label_box(&painter, Pos2::new((p.x + 16.0).min(right), p.y + 16.0), &txt, Color32::WHITE, &font);
             }
         }
         // status chips over the image
         let mut chips: Vec<(String, Color32)> = Vec::new();
         if self.frozen {
-            chips.push(("⏸ STANDBILD".into(), ACCENT));
+            chips.push((tr("⏸ STANDBILD").into(), ACCENT));
         }
         if let Some(v) = &self.video {
-            chips.push((format!("● REC {}", fmt_dur(v.started.elapsed().as_secs())), REC));
+            chips.push((trf!("● REC {time}", time = fmt_dur(v.started.elapsed().as_secs())), REC));
         }
         if let Some(r) = &self.raw_rec {
-            chips.push((format!("● ROH {} Bilder", r.frames), REC));
+            chips.push((trf!("● ROH {frames}", frames = lang::pictures(r.frames)), REC));
         }
         if let Some(n) = self.export.as_ref().map(|x| x.percent()) {
-            chips.push((format!("🎬 Ausgabe {n} %"), ACCENT));
+            chips.push((trf!("🎬 Ausgabe {n} %", n = n), ACCENT));
         }
         if self.interval.active {
             let left = self.interval.next_at.saturating_duration_since(Instant::now()).as_secs_f32();
-            chips.push((format!("⏱ Foto {} · nächstes in {} s", self.interval.count, fmt_num(left, 0)), ACCENT));
+            chips.push((trf!("⏱ Foto {n} · nächstes in {secs} s", n = self.interval.count, secs = fmt_num(left, 0)), ACCENT));
         }
         if self.logger.is_some() {
-            chips.push(("📝 Protokoll läuft".into(), Color32::from_rgb(60, 160, 90)));
+            chips.push((tr("📝 Protokoll läuft").into(), Color32::from_rgb(24, 110, 56)));
         }
         if self.tools.iter().any(|t| t.in_alarm) || self.alarms.open() > 0 {
-            chips.push(("⚠ ALARM".into(), REC));
+            chips.push((tr("⚠ ALARM").into(), REC));
         }
-        let mut cx = img_rect.left() + 8.0;
+        let (mut cx, mut cy) = (img_rect.left() + 8.0, img_rect.top() + 8.0);
         for (txt, col) in chips {
-            let g = painter.layout_no_wrap(txt, FontId::proportional(13.0), Color32::WHITE);
-            let r = Rect::from_min_size(Pos2::new(cx, img_rect.top() + 8.0), g.size() + Vec2::new(14.0, 8.0));
-            painter.rect_filled(r, 10.0, col.gamma_multiply(0.85));
-            painter.galley(r.min + Vec2::new(7.0, 4.0), g, Color32::WHITE);
+            let ink = if col == ACCENT { Color32::BLACK } else { Color32::WHITE };
+            let g = painter.layout_no_wrap(txt, FontId::proportional(13.0), ink);
+            let size = g.size() + Vec2::new(14.0, 8.0);
+            if cx + size.x > area.right() && cx > img_rect.left() + 8.0 {
+                (cx, cy) = (img_rect.left() + 8.0, cy + size.y + 5.0);
+            }
+            let r = Rect::from_min_size(Pos2::new(cx, cy), size);
+            painter.rect_filled(r, 10.0, col);
+            painter.galley(r.min + Vec2::new(7.0, 4.0), g, ink);
             cx = r.right() + 6.0;
         }
         let mode_hint = match self.mode {
-            ToolMode::Select => "Werkzeug ziehen zum Verschieben · angeklicktes Werkzeug an den Griffen ändern · Rechtsklick löscht",
-            ToolMode::Spot => "Klicken, um einen Messpunkt zu setzen",
+            ToolMode::Select => tr("Werkzeug ziehen zum Verschieben · angeklicktes Werkzeug an den Griffen ändern · Rechtsklick löscht"),
+            ToolMode::Spot => tr("Klicken, um einen Messpunkt zu setzen"),
             ToolMode::Area => match self.area_kind {
-                AreaKind::Rect => "Ziehen, um ein Rechteck aufzuziehen",
-                AreaKind::Circle => "Vom Mittelpunkt aus ziehen, um einen Kreis aufzuziehen",
+                AreaKind::Rect => tr("Ziehen, um ein Rechteck aufzuziehen"),
+                AreaKind::Circle => tr("Vom Mittelpunkt aus ziehen, um einen Kreis aufzuziehen"),
                 AreaKind::Poly => {
                     if self.poly_draft.is_empty() {
-                        "Ecken des Polygons nacheinander anklicken"
+                        tr("Ecken des Polygons nacheinander anklicken")
                     } else {
-                        "Weitere Ecken klicken · Abschluss: erste Ecke, Doppelklick, Enter oder Rechtsklick · Esc bricht ab"
+                        tr("Weitere Ecken klicken · Abschluss: erste Ecke, Doppelklick, Enter oder Rechtsklick · Esc bricht ab")
                     }
                 }
             },
-            ToolMode::Line => "Ziehen, um eine Messlinie zu legen",
+            ToolMode::Line => tr("Ziehen, um eine Messlinie zu legen"),
         };
-        label_box(&painter, Pos2::new(img_rect.left() + 8.0, img_rect.bottom() - 26.0), mode_hint, Color32::from_white_alpha(200), &FontId::proportional(12.0));
+        let room = area.right() - img_rect.left() - 16.0;
+        let hint = painter.layout(mode_hint.to_string(), FontId::proportional(12.0), Color32::from_white_alpha(200), room.max(80.0));
+        let top = img_rect.bottom() - 11.0 - hint.size().y;
+        galley_box(&painter, Pos2::new(img_rect.left() + 8.0, top), hint, Color32::from_white_alpha(200));
 
         // ---- colour scale
         let bar = Rect::from_min_max(
@@ -3715,20 +3866,20 @@ impl ThermoApp {
             }
             p.rect_filled(r, 0.0, c);
         }
-        p.rect_stroke(bar, 2.0, Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Outside);
+        p.rect_stroke(bar, 2.0, Stroke::new(1.0, colors().border), StrokeKind::Outside);
         let small = FontId::proportional(12.0);
-        p.text(Pos2::new(bar.center().x, bar.top() - 4.0), Align2::CENTER_BOTTOM, fmt_num(self.unit.from_c(self.cur_hi), 1), small.clone(), Color32::WHITE);
-        p.text(Pos2::new(bar.center().x, bar.bottom() + 4.0), Align2::CENTER_TOP, fmt_num(self.unit.from_c(self.cur_lo), 1), small.clone(), Color32::WHITE);
+        p.text(Pos2::new(bar.center().x, bar.top() - 4.0), Align2::CENTER_BOTTOM, fmt_num(self.unit.from_c(self.cur_hi), 1), small.clone(), colors().strong);
+        p.text(Pos2::new(bar.center().x, bar.bottom() + 4.0), Align2::CENTER_TOP, fmt_num(self.unit.from_c(self.cur_lo), 1), small.clone(), colors().strong);
         for k in 1..4 {
             let f = k as f32 / 4.0;
             let y = bar.bottom() - f * bar.height();
-            p.line_segment([Pos2::new(bar.right(), y), Pos2::new(bar.right() + 4.0, y)], Stroke::new(1.0, MUTED));
+            p.line_segment([Pos2::new(bar.right(), y), Pos2::new(bar.right() + 4.0, y)], Stroke::new(1.0, colors().muted));
             let v = self.cur_lo + f * (self.cur_hi - self.cur_lo);
-            p.text(Pos2::new(bar.right() + 6.0, y), Align2::LEFT_CENTER, fmt_num(self.unit.from_c(v), 1), small.clone(), MUTED);
+            p.text(Pos2::new(bar.right() + 6.0, y), Align2::LEFT_CENTER, fmt_num(self.unit.from_c(v), 1), small.clone(), colors().muted);
         }
-        p.text(Pos2::new(bar.center().x, bar.bottom() + 20.0), Align2::CENTER_TOP, self.unit.label(), small.clone(), MUTED);
+        p.text(Pos2::new(bar.center().x, bar.bottom() + 20.0), Align2::CENTER_TOP, self.unit.label(), small.clone(), colors().muted);
         if self.range_mode == RangeMode::Manual {
-            p.text(Pos2::new(bar.center().x, bar.top() - 20.0), Align2::CENTER_BOTTOM, "fest", small, ACCENT);
+            p.text(Pos2::new(bar.center().x, bar.top() - 20.0), Align2::CENTER_BOTTOM, tr("fest"), small, colors().accent);
         }
 
         // ---- playback controls
@@ -3746,10 +3897,10 @@ impl ThermoApp {
                             }
                             pb.playing = !pb.playing;
                         }
-                        if ui.button("⏮").on_hover_text("Ein Bild zurück").clicked() && pb.index > 0 {
+                        if ui.button("⏮").on_hover_text(tr("Ein Bild zurück")).clicked() && pb.index > 0 {
                             seek = Some(pb.index - 1);
                         }
-                        if ui.button("⏭").on_hover_text("Ein Bild vor").clicked() {
+                        if ui.button("⏭").on_hover_text(tr("Ein Bild vor")).clicked() {
                             seek = Some((pb.index + 1).min(pb.store.frames() - 1));
                         }
                         let mut idx = pb.index;
@@ -3758,13 +3909,7 @@ impl ThermoApp {
                         if ui.add(egui::Slider::new(&mut idx, 0..=max).show_value(false)).changed() {
                             seek = Some(idx);
                         }
-                        ui.label(format!(
-                            "{} / {}  ·  Bild {}/{}",
-                            fmt_dur((pb.pos_ms / 1000.0) as u64),
-                            fmt_dur((pb.store.duration_ms() / 1000.0) as u64),
-                            pb.index + 1,
-                            pb.store.frames()
-                        ));
+                        ui.label(trf!("{pos} / {total}  ·  Bild {n}/{count}", pos = fmt_dur((pb.pos_ms / 1000.0) as u64), total = fmt_dur((pb.store.duration_ms() / 1000.0) as u64), n = pb.index + 1, count = pb.store.frames()));
                         let sp = |s: f32| format!("{}×", fmt_num(s, if s < 1.0 { 2 } else { 0 }));
                         egui::ComboBox::from_id_salt("speed").width(60.0).selected_text(sp(pb.speed)).show_ui(ui, |ui| {
                             for s in [0.25f32, 0.5, 1.0, 2.0, 4.0, 10.0] {
@@ -3772,7 +3917,7 @@ impl ThermoApp {
                             }
                         });
                         let cur = pb.store.name_of(pb.index);
-                        ui.label(RichText::new(if cur.is_empty() { pb.name.as_str() } else { cur }).color(MUTED));
+                        ui.add(egui::Label::new(RichText::new(if cur.is_empty() { pb.name.to_string() } else { cur.to_string() }).color(colors().muted)).truncate());
                     }
                 });
             });
@@ -3787,10 +3932,10 @@ impl ThermoApp {
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            for (t, name) in [(Tab::Measure, "Messwerte"), (Tab::Image, "Bild"), (Tab::Emission, "Emission"), (Tab::Capture, "Aufnahme"), (Tab::Can, "CAN")] {
+            for (t, name) in [(Tab::Measure, tr("Messwerte")), (Tab::Image, tr("Bild")), (Tab::Emission, tr("Emission|Tab")), (Tab::Capture, tr("Aufnahme")), (Tab::Can, tr("CAN"))] {
                 let sel = self.tab == t;
-                let b = egui::Button::new(RichText::new(name).color(if sel { Color32::BLACK } else { Color32::from_gray(210) }).strong())
-                    .fill(if sel { ACCENT } else { CARD })
+                let b = egui::Button::new(RichText::new(name).color(if sel { Color32::BLACK } else { colors().text }).strong())
+                    .fill(if sel { ACCENT } else { colors().card })
                     .min_size(Vec2::new(if t == Tab::Can { 44.0 } else { 62.0 }, 28.0));
                 if ui.add(b).clicked() {
                     self.tab = t;
@@ -3798,7 +3943,12 @@ impl ThermoApp {
             }
         });
         ui.add_space(6.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // WBS_SCROLL=<points>: scroll the tab down (screenshot test)
+        if let (Some(_), Ok(y)) = (&self.screenshot, std::env::var("WBS_SCROLL")) {
+            area = area.vertical_scroll_offset(y.parse().unwrap_or(0.0));
+        }
+        area.show(ui, |ui| match self.tab {
             Tab::Measure => self.tab_measure(ui),
             Tab::Image => self.tab_image(ui),
             Tab::Emission => self.tab_emission(ui),
@@ -3810,21 +3960,21 @@ impl ThermoApp {
     fn tab_measure(&mut self, ui: &mut egui::Ui) {
         let u = self.unit;
         ui.columns(2, |cols| {
-            readout(&mut cols[0], "▲ Maximum", &fmt_t(self.stats.max, u), HOT);
-            readout(&mut cols[1], "▼ Minimum", &fmt_t(self.stats.min, u), COLD);
+            readout(&mut cols[0], tr("▲ Maximum"), &fmt_t(self.stats.max, u), colors().hot);
+            readout(&mut cols[1], tr("▼ Minimum"), &fmt_t(self.stats.min, u), colors().cold);
         });
         ui.columns(2, |cols| {
-            readout(&mut cols[0], "⊕ Bildmitte", &fmt_t(self.stats.center, u), Color32::WHITE);
-            readout(&mut cols[1], "Ø Mittelwert", &fmt_t(self.stats.mean, u), Color32::from_gray(200));
+            readout(&mut cols[0], tr("⊕ Bildmitte"), &fmt_t(self.stats.center, u), colors().strong);
+            readout(&mut cols[1], tr("Ø Mittelwert"), &fmt_t(self.stats.mean, u), colors().text);
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Messwerkzeuge").strong().size(15.0));
-            ui.label(RichText::new(format!("({} von {MAX_TOOLS})", self.tools.len())).color(MUTED));
+            ui.label(RichText::new(tr("Messwerkzeuge")).strong().size(15.0));
+            ui.label(RichText::new(trf!("({n} von {MAX_TOOLS})", n = self.tools.len(), MAX_TOOLS = MAX_TOOLS)).color(colors().muted));
             self.undo_buttons(ui);
         });
         if self.tools.is_empty() {
-            ui.label(RichText::new("Wählen Sie links + (Punkt), ⬜ (Bereich) oder ╱ (Linie) und klicken bzw. ziehen Sie im Bild.").color(MUTED));
+            ui.label(RichText::new(tr("Wählen Sie links + (Punkt), ⬜ (Bereich) oder ╱ (Linie) und klicken bzw. ziehen Sie im Bild.")).color(colors().muted));
         }
         let mut remove: Option<u32> = None;
         let mut select: Option<u32> = None;
@@ -3835,59 +3985,54 @@ impl ThermoApp {
         for t in &mut self.tools {
             let sel = selected == Some(t.id);
             let fill = if t.in_alarm {
-                Color32::from_rgb(80, 28, 28)
+                colors().card_alarm
             } else if sel {
-                Color32::from_rgb(44, 49, 60)
+                colors().card_chosen
             } else {
-                CARD
+                colors().card
             };
             egui::Frame::new()
                 .fill(fill)
                 .corner_radius(6.0)
                 .inner_margin(8.0)
-                .stroke(Stroke::new(1.0, if sel { t.color } else { Color32::TRANSPARENT }))
+                .stroke(Stroke::new(1.0, if sel { readable(t.color, theme::LINE) } else { Color32::TRANSPARENT }))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::click());
-                        ui.painter().rect_filled(r, 3.0, t.color);
+                        ui.painter().rect(r, 3.0, t.color, Stroke::new(1.0, colors().border), StrokeKind::Inside);
                         if resp.clicked() {
                             select = Some(t.id);
                         }
                         ui.add(egui::TextEdit::singleline(&mut t.name).desired_width(46.0));
-                        ui.label(RichText::new(t.kind_name()).color(MUTED).small());
+                        ui.label(RichText::new(t.kind_name()).color(colors().muted).small());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("🗑").on_hover_text("Löschen").clicked() {
+                            if ui.small_button("🗑").on_hover_text(tr("Löschen")).clicked() {
                                 remove = Some(t.id);
                             }
                             let v = tool_value(t);
-                            ui.label(RichText::new(t.fmt(v, u)).size(18.0).strong().color(if t.in_alarm { REC } else { Color32::WHITE }));
+                            ui.label(RichText::new(t.fmt(v, u)).size(18.0).strong().color(if t.in_alarm { colors().error } else { colors().strong }));
                         });
                     });
                     match t.shape {
                         Shape::Spot { x, y } => {
-                            ui.label(RichText::new(format!("Position {} / {}  ·  3×3-Mittel", x as i32, y as i32)).color(MUTED).small());
+                            ui.label(RichText::new(trf!("Position {x} / {y}  ·  3×3-Mittel", x = x as i32, y = y as i32)).color(colors().muted).small());
                         }
                         Shape::Delta { a, b } => {
-                            ui.label(RichText::new(format!("{} minus {}", name_of(a), name_of(b))).color(MUTED).small());
+                            ui.label(RichText::new(trf!("{a} minus {b}", a = name_of(a), b = name_of(b))).color(colors().muted).small());
                         }
                         _ => {
                             ui.label(
-                                RichText::new(format!(
-                                    "Max {}  ·  Ø {}  ·  Min {}",
-                                    fmt_t(t.reading.max, u),
-                                    fmt_t(t.reading.avg, u),
-                                    fmt_t(t.reading.min, u)
-                                ))
+                                RichText::new(trf!("Max {max}  ·  Ø {avg}  ·  Min {min}", max = fmt_t(t.reading.max, u), avg = fmt_t(t.reading.avg, u), min = fmt_t(t.reading.min, u)))
                                 .small(),
                             );
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Anzeige/Verlauf:").small().color(MUTED));
+                                ui.label(RichText::new(tr("Anzeige/Verlauf:")).small().color(colors().muted));
                                 for (i, m) in Metric::ALL.iter().enumerate() {
                                     let on = t.metrics[i];
                                     if ui
                                         .add(egui::Button::new(RichText::new(m.name()).small()).selected(on))
-                                        .on_hover_text("Mehrere wählbar – im Bild, im Verlauf und auf Fotos")
+                                        .on_hover_text(tr("Mehrere wählbar – im Bild, im Verlauf und auf Fotos"))
                                         .clicked()
                                     {
                                         t.metrics[i] = !on;
@@ -3899,20 +4044,20 @@ impl ThermoApp {
                     let diff = t.is_diff();
                     if !t.shape.single() {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut t.in_chart, RichText::new("im Verlauf").small());
+                            ui.checkbox(&mut t.in_chart, RichText::new(tr("im Verlauf")).small());
                             own_eps_box(ui, &mut t.emissivity, picture_e);
                             own_eps_value(ui, &mut t.emissivity);
                         });
-                        for (label, over) in [("Alarm >", true), ("Alarm <", false)] {
+                        for (label, over) in [(tr("Alarm >"), true), (tr("Alarm <"), false)] {
                             let (on, limit, metric) = if over { (&mut t.hi_on, &mut t.hi, &mut t.hi_metric) } else { (&mut t.lo_on, &mut t.lo, &mut t.lo_metric) };
                             ui.horizontal(|ui| {
                                 ui.checkbox(on, RichText::new(label).small());
                                 ui.add_enabled(*on, temp_dv(limit, u));
                                 ui.add_enabled_ui(*on, |ui| {
-                                    ui.label(RichText::new("zählt:").small().color(MUTED));
+                                    ui.label(RichText::new(tr("zählt:")).small().color(colors().muted));
                                     for m in Metric::ALL {
                                         ui.add(egui::Button::new(RichText::new(m.name()).small()).selected(*metric == m))
-                                            .on_hover_text(format!("{} des Werkzeugs mit dieser Grenze vergleichen", m.long()))
+                                            .on_hover_text(trf!("{what} des Werkzeugs mit dieser Grenze vergleichen", what = m.long()))
                                             .clicked()
                                             .then(|| *metric = m);
                                     }
@@ -3922,8 +4067,8 @@ impl ThermoApp {
                         return;
                     }
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut t.in_chart, RichText::new("im Verlauf").small());
-                        ui.checkbox(&mut t.hi_on, RichText::new("Alarm >").small());
+                        ui.checkbox(&mut t.in_chart, RichText::new(tr("im Verlauf")).small());
+                        ui.checkbox(&mut t.hi_on, RichText::new(tr("Alarm >")).small());
                         ui.add_enabled(t.hi_on, if diff { diff_dv(&mut t.hi, u) } else { temp_dv(&mut t.hi, u) });
                     });
                     ui.horizontal(|ui| {
@@ -3932,7 +4077,7 @@ impl ThermoApp {
                             own_eps_box(ui, &mut t.emissivity, picture_e);
                         }
                         ui.add_space(92.0 - (ui.cursor().left() - x));
-                        ui.checkbox(&mut t.lo_on, RichText::new("Alarm <").small());
+                        ui.checkbox(&mut t.lo_on, RichText::new(tr("Alarm <")).small());
                         ui.add_enabled(t.lo_on, if diff { diff_dv(&mut t.lo, u) } else { temp_dv(&mut t.lo, u) });
                         own_eps_value(ui, &mut t.emissivity);
                     });
@@ -3949,19 +4094,19 @@ impl ThermoApp {
         self.alarm_ui(ui);
         self.templates_ui(ui);
         ui.add_space(8.0);
-        ui.label(RichText::new("Ereignisse").strong().size(15.0));
-        egui::Frame::new().fill(Color32::from_rgb(20, 22, 27)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
+        ui.label(RichText::new(tr("Ereignisse")).strong().size(15.0));
+        egui::Frame::new().fill(colors().plot).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(90.0);
             for e in self.events.iter().take(40) {
-                let col = if e.contains('⚠') { REC } else { Color32::from_gray(190) };
+                let col = if e.contains('⚠') { colors().error } else { colors().text };
                 ui.label(RichText::new(e).small().color(col));
             }
         });
     }
 
     fn tab_image(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Farbpalette");
+        section(ui, tr("Farbpalette"));
         egui::Grid::new("palettes").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             for (i, p) in Palette::ALL.iter().enumerate() {
                 let lut = p.lut();
@@ -3976,9 +4121,9 @@ impl ThermoApp {
                     painter.rect_filled(rr, 0.0, lut[(f * 255.0) as usize]);
                 }
                 let sel = self.palette == *p;
-                painter.text(Pos2::new(r.left(), r.bottom()), Align2::LEFT_BOTTOM, p.name(), FontId::proportional(11.0), if sel { ACCENT } else { Color32::from_gray(200) });
+                painter.text(Pos2::new(r.left(), r.bottom()), Align2::LEFT_BOTTOM, p.name(), FontId::proportional(11.0), if sel { colors().accent } else { colors().text });
                 if sel {
-                    painter.rect_stroke(Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + 14.0)), 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                    painter.rect_stroke(Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + 14.0)), 2.0, Stroke::new(2.0, colors().accent), StrokeKind::Outside);
                 }
                 if resp.clicked() {
                     self.palette = *p;
@@ -3988,74 +4133,98 @@ impl ThermoApp {
                 }
             }
         });
-        section(ui, "Temperaturbereich der Farben");
+        section(ui, tr("Temperaturbereich der Farben"));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.range_mode, RangeMode::Auto, "Automatisch");
-            ui.selectable_value(&mut self.range_mode, RangeMode::Manual, "Fest");
+            ui.selectable_value(&mut self.range_mode, RangeMode::Auto, tr("Automatisch"));
+            ui.selectable_value(&mut self.range_mode, RangeMode::Manual, tr("Fest"));
         });
         ui.add_enabled_ui(self.range_mode == RangeMode::Manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("von");
+                ui.label(tr("von"));
                 ui.add(temp_dv(&mut self.man_lo, self.unit));
-                ui.label("bis");
+                ui.label(tr("bis"));
                 ui.add(temp_dv(&mut self.man_hi, self.unit));
             });
         });
-        if ui.button("Aktuellen Bereich übernehmen").on_hover_text("Aktuelle Min/Max-Werte als festen Bereich verwenden").clicked() {
+        if ui.button(tr("Aktuellen Bereich übernehmen")).on_hover_text(tr("Aktuelle Min/Max-Werte als festen Bereich verwenden")).clicked() {
             self.man_lo = (self.stats.min * 2.0).floor() / 2.0;
             self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
             self.range_mode = RangeMode::Manual;
         }
-        section(ui, "Isotherme (Hervorhebung)");
+        section(ui, tr("Isotherme (Hervorhebung)"));
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.iso_on, "");
             egui::ComboBox::from_id_salt("iso_mode")
                 .width(96.0)
-                .selected_text(IsoMode::ALL.iter().find(|m| m.0 == self.iso_mode).unwrap().2)
+                .selected_text(IsoMode::ALL.iter().find(|m| m.0 == self.iso_mode).map_or("", |m| tr(m.2)))
                 .show_ui(ui, |ui| {
                     for (m, _, name) in IsoMode::ALL {
-                        ui.selectable_value(&mut self.iso_mode, m, name);
+                        ui.selectable_value(&mut self.iso_mode, m, tr(name));
                     }
                 });
             if self.iso_mode != IsoMode::Below {
                 ui.add(temp_dv(&mut self.iso_above, self.unit));
             }
             if self.iso_mode == IsoMode::Between {
-                ui.label("und");
+                ui.label(tr("und"));
             }
             if self.iso_mode != IsoMode::Above {
                 ui.add(temp_dv(&mut self.iso_to, self.unit));
             }
             ui.color_edit_button_srgba(&mut self.iso_color);
         });
-        section(ui, "Darstellung");
-        ui.checkbox(&mut self.smooth_view, "Bild weich zeichnen (Interpolation)");
+        section(ui, tr("Darstellung"));
+        ui.checkbox(&mut self.smooth_view, tr("Bild weich zeichnen (Interpolation)"));
         ui.horizontal(|ui| {
-            ui.label("Rauschfilter");
-            for (v, n) in [(0u8, "Aus"), (1, "Leicht"), (2, "Mittel"), (3, "Stark")] {
+            ui.label(tr("Rauschfilter"));
+            for (v, n) in [(0u8, tr("Aus")), (1, tr("Leicht")), (2, tr("Mittel|Stärke")), (3, tr("Stark"))] {
                 ui.selectable_value(&mut self.noise_filter, v, n);
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Drehung");
+            ui.label(tr("Drehung"));
             for (v, n) in [(0u8, "0°"), (1, "90°"), (2, "180°"), (3, "270°")] {
                 ui.selectable_value(&mut self.rotation, v, n);
             }
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.flip_h, "Horizontal spiegeln");
-            ui.checkbox(&mut self.flip_v, "Vertikal spiegeln");
+            ui.checkbox(&mut self.flip_h, tr("Horizontal spiegeln"));
+            ui.checkbox(&mut self.flip_v, tr("Vertikal spiegeln"));
         });
         ui.horizontal(|ui| {
-            ui.label("Einheit");
+            ui.label(tr("Einheit"));
             ui.selectable_value(&mut self.unit, TempUnit::Celsius, "°C");
             ui.selectable_value(&mut self.unit, TempUnit::Fahrenheit, "°F");
             ui.selectable_value(&mut self.unit, TempUnit::Kelvin, "K");
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_max, "Max-Marke");
-            ui.checkbox(&mut self.show_min, "Min-Marke");
-            ui.checkbox(&mut self.show_center, "Mitte");
+            ui.checkbox(&mut self.show_max, tr("Max-Marke"));
+            ui.checkbox(&mut self.show_min, tr("Min-Marke"));
+            ui.checkbox(&mut self.show_center, tr("Mitte"));
+        });
+        section(ui, tr("Oberfläche"));
+        egui::Grid::new("interface").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            // also readable for someone who does not understand the language just set
+            ui.label(if lang::lang() == lang::Lang::De { "Sprache / Language" } else { "Language / Sprache" }).on_hover_text(tr("Automatisch: Sprache von Windows"));
+            ui.horizontal(|ui| {
+                for c in LangChoice::ALL {
+                    if ui.selectable_label(self.lang == c, c.name()).clicked() {
+                        self.lang = c;
+                        self.use_language();
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label(tr("Design")).on_hover_text(tr("System: wie in Windows eingestellt"));
+            ui.horizontal(|ui| {
+                for d in Design::ALL {
+                    if ui.selectable_label(self.design == d, d.name()).clicked() {
+                        self.design = d;
+                        d.apply(ui.ctx());
+                    }
+                }
+            });
+            ui.end_row();
         });
     }
 
@@ -4068,14 +4237,15 @@ impl ThermoApp {
     }
 
     fn tab_emission(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Emissionsgrad ε");
-        ui.add(egui::Slider::new(&mut self.emission.emissivity, 0.01..=1.0).fixed_decimals(2).step_by(0.01));
+        section(ui, tr("Emissionsgrad ε"));
+        ui.add(egui::Slider::new(&mut self.emission.emissivity, 0.01..=1.0).step_by(0.01).custom_formatter(|n, _| fmt_num(n as f32, 2)).custom_parser(parse_number));
         ui.horizontal(|ui| {
-            ui.label("Material:");
-            let cur = self.current_material().unwrap_or_else(|| "eigener Wert".into());
-            egui::ComboBox::from_id_salt("material").width(190.0).selected_text(&cur).show_ui(ui, |ui| {
+            ui.label(tr("Material:"));
+            let cur = self.current_material().unwrap_or_else(|| tr("eigener Wert").into());
+            let shown = lang::material(&cur);
+            egui::ComboBox::from_id_salt("material").width(190.0).selected_text(shown).show_ui(ui, |ui| {
                 for (name, e) in self.materials() {
-                    if ui.selectable_label(name == cur, format!("{name}  ({})", fmt_num(e, 2))).clicked() {
+                    if ui.selectable_label(name == cur, format!("{}  ({})", lang::material(&name), fmt_num(e, 2))).clicked() {
                         self.emission.emissivity = e;
                         self.material = Some(name);
                     }
@@ -4083,70 +4253,64 @@ impl ThermoApp {
             });
         });
         self.own_materials_ui(ui);
-        ui.label(RichText::new("Glänzende Metalle spiegeln stark – dort am besten mattes Klebeband aufkleben oder Kreidespray auftragen (ε 0,95) und darauf messen.").small().color(MUTED));
-        section(ui, "Umgebung");
+        ui.label(RichText::new(tr("Glänzende Metalle spiegeln stark – dort am besten mattes Klebeband aufkleben oder Kreidespray auftragen (ε 0,95) und darauf messen.")).small().color(colors().muted));
+        section(ui, tr("Umgebung"));
         egui::Grid::new("env").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            ui.label("Reflektierte Temperatur");
+            ui.label(tr("Reflektierte Temperatur"));
             ui.add(temp_dv(&mut self.emission.reflected_c, self.unit));
             ui.end_row();
-            ui.label("Lufttemperatur");
+            ui.label(tr("Lufttemperatur"));
             ui.add(temp_dv(&mut self.emission.ambient_c, self.unit));
             ui.end_row();
-            ui.label("Entfernung");
-            ui.add(egui::DragValue::new(&mut self.emission.distance_m).speed(0.05).range(0.0..=100.0).suffix(" m").max_decimals(2));
+            ui.label(tr("Entfernung"));
+            ui.add(egui::DragValue::new(&mut self.emission.distance_m).speed(0.05).range(0.0..=100.0).suffix(" m").custom_formatter(|n, _| fmt_num(n as f32, 2)).custom_parser(parse_number));
             ui.end_row();
             let mut hum = self.emission.humidity * 100.0;
-            ui.label("Luftfeuchte");
+            ui.label(tr("Luftfeuchte"));
             if ui.add(egui::DragValue::new(&mut hum).speed(1.0).range(0.0..=100.0).suffix(" %").max_decimals(0)).changed() {
                 self.emission.humidity = hum / 100.0;
             }
             ui.end_row();
-            ui.label("Korrektur (Offset)");
+            ui.label(tr("Korrektur (Offset)"));
             ui.add(diff_dv(&mut self.emission.offset_c, self.unit).range(-20.0..=20.0));
             ui.end_row();
         });
-        ui.label(RichText::new(format!("Geschätzte Luft-Durchlässigkeit: {} %", fmt_num(self.emission.transmission() * 100.0, 1))).small().color(MUTED));
+        ui.label(RichText::new(trf!("Geschätzte Luft-Durchlässigkeit: {percent} %", percent = fmt_num(self.emission.transmission() * 100.0, 1))).small().color(colors().muted));
         ui.add_space(6.0);
-        if ui.button("Zurücksetzen (ε 0,95 · 22 °C · 1 m)").clicked() {
+        if ui.button(tr("Zurücksetzen (ε 0,95 · 22 °C · 1 m)")).clicked() {
             self.emission = EmissionSettings::default();
         }
-        section(ui, "So wird gerechnet");
+        section(ui, tr("So wird gerechnet"));
         ui.label(
             RichText::new(
-                "Die Kamera liefert für jedes Pixel einen Rohwert. Die App rechnet daraus mit Emissionsgrad, reflektierter Temperatur und Luftweg die Objekttemperatur. \
-                 Weil Rohdaten-Aufnahmen die Originalwerte speichern, können Sie diese Einstellungen auch nachträglich ändern und die Aufnahme neu auswerten.",
+                tr("Die Kamera liefert für jedes Pixel einen Rohwert. Die App rechnet daraus mit Emissionsgrad, reflektierter Temperatur und Luftweg die Objekttemperatur. Weil Rohdaten-Aufnahmen die Originalwerte speichern, können Sie diese Einstellungen auch nachträglich ändern und die Aufnahme neu auswerten."),
             )
             .small()
-            .color(MUTED),
+            .color(colors().muted),
         );
         if let Some(f) = &self.frame {
             let c = f.get(f.w / 2, f.h / 2);
             ui.label(
-                RichText::new(format!(
-                    "Bildmitte: Rohwert {} → scheinbar {} → korrigiert {}",
-                    c,
-                    fmt_t(c as f32 / 64.0 - 273.15, self.unit),
-                    fmt_t(self.lut.c(c), self.unit)
-                ))
+                RichText::new(trf!("Bildmitte: Rohwert {raw} → scheinbar {apparent} → korrigiert {corrected}", raw = c, apparent = fmt_t(c as f32 / 64.0 - 273.15, self.unit), corrected = fmt_t(self.lut.c(c), self.unit)))
                 .small(),
             );
         }
     }
 
     fn tab_capture(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Speicherort");
+        section(ui, tr("Speicherort"));
         let r = ui.add(egui::TextEdit::singleline(&mut self.out_dir_text).desired_width(ui.available_width() - 4.0));
         if r.lost_focus() {
             self.out_dir = PathBuf::from(self.out_dir_text.trim());
         }
         ui.horizontal(|ui| {
-            if ui.button("📁 Ändern …").clicked() {
-                if let Some(d) = rfd::FileDialog::new().set_title("Speicherort wählen").pick_folder() {
+            if ui.button(tr("📁 Ändern …")).clicked() {
+                if let Some(d) = rfd::FileDialog::new().set_title(tr("Speicherort wählen")).pick_folder() {
                     self.out_dir = d;
                     self.out_dir_text = self.out_dir.display().to_string();
                 }
             }
-            if ui.button("Im Explorer öffnen").clicked() {
+            if ui.button(tr("Im Explorer öffnen")).clicked() {
                 if let Ok(d) = self.ensure_out_dir() {
                     open_folder(&d);
                 }
@@ -4155,172 +4319,172 @@ impl ThermoApp {
         if let Some(free) = self.disk_free {
             // about 98 KB per picture at 25 pictures per second
             let hours = free as f64 / (2.46e6 * 3600.0);
-            let col = if free < DISK_WARN { REC } else { MUTED };
-            let t = format!("Frei: {} – reicht für etwa {} Stunden Rohdaten", fmt_bytes(free), fmt_num(hours as f32, if hours < 10.0 { 1 } else { 0 }));
+            let col = if free < DISK_WARN { colors().error } else { colors().muted };
+            let t = trf!("Frei: {free} – reicht für etwa {hours} Stunden Rohdaten", free = fmt_bytes(free), hours = fmt_num(hours as f32, if hours < 10.0 { 1 } else { 0 }));
             ui.label(RichText::new(t).small().color(col));
         }
-        ui.checkbox(&mut self.csv_german, "CSV für deutsches Excel (; und Komma)");
+        ui.checkbox(&mut self.csv_german, tr("CSV für deutsches Excel (; und Komma)"));
 
-        if ui.add(big_button("📄 Messbericht …", self.report.open)).on_hover_text("Bild, Messwerte, Verlauf und Alarme als druckbare Datei").clicked() {
+        if ui.add(big_button(tr("📄 Messbericht …"), self.report.open)).on_hover_text(tr("Bild, Messwerte, Verlauf und Alarme als druckbare Datei")).clicked() {
             self.report.open = !self.report.open;
         }
         self.export_ui(ui);
-        section(ui, "🏷 Beschriftung (Foto, Intervall, Video)");
+        section(ui, tr("🏷 Beschriftung (Foto, Intervall, Video)"));
         ui.add_enabled_ui(self.video.is_none(), |ui| {
-            ui.checkbox(&mut self.cap_labels, "Messwerte an Messpunkten, Bereichen und Linien");
-            ui.checkbox(&mut self.cap_scale, "Farbskala mit Temperaturen");
-            ui.checkbox(&mut self.cap_info, "Datum, Uhrzeit und Max/Min/Mitte darunter");
+            ui.checkbox(&mut self.cap_labels, tr("Messwerte an Messpunkten, Bereichen und Linien"));
+            ui.checkbox(&mut self.cap_scale, tr("Farbskala mit Temperaturen"));
+            ui.checkbox(&mut self.cap_info, tr("Datum, Uhrzeit und Max/Min/Mitte darunter"));
         });
 
-        section(ui, "📷 Foto");
+        section(ui, tr("📷 Foto"));
         ui.horizontal(|ui| {
-            ui.label("Größe");
+            ui.label(tr("Größe"));
             for s in [1u32, 2, 4, 6] {
                 ui.selectable_value(&mut self.photo_scale, s, format!("{}×", s));
             }
         });
-        ui.checkbox(&mut self.photo_marks, "Messwerkzeuge einzeichnen");
-        ui.checkbox(&mut self.photo_raw, "Rohdaten mitspeichern (.tcraw, für spätere Auswertung)");
-        ui.checkbox(&mut self.photo_csv, "Temperatur-Tabelle mitspeichern (CSV, jedes Pixel)");
-        if ui.add(big_button("📷 Foto aufnehmen", false)).clicked() {
+        ui.checkbox(&mut self.photo_marks, tr("Messwerkzeuge einzeichnen"));
+        ui.checkbox(&mut self.photo_raw, tr("Rohdaten mitspeichern (.tcraw, für spätere Auswertung)"));
+        ui.checkbox(&mut self.photo_csv, tr("Temperatur-Tabelle mitspeichern (CSV, jedes Pixel)"));
+        if ui.add(big_button(tr("📷 Foto aufnehmen"), false)).clicked() {
             self.take_photo();
         }
 
-        section(ui, "⏱ Intervall-Fotos");
+        section(ui, tr("⏱ Intervall-Fotos"));
         ui.add_enabled_ui(!self.interval.active, |ui| {
             ui.horizontal(|ui| {
-                ui.label("alle");
-                ui.add(egui::DragValue::new(&mut self.interval.every_s).speed(0.5).range(0.5..=86400.0).suffix(" s").max_decimals(1));
-                ui.label("Anzahl");
+                ui.label(tr("alle"));
+                ui.add(egui::DragValue::new(&mut self.interval.every_s).speed(0.5).range(0.5..=86400.0).suffix(" s").custom_formatter(|n, _| fmt_num(n as f32, 1)).custom_parser(parse_number));
+                ui.label(tr("Anzahl"));
                 ui.add(egui::DragValue::new(&mut self.interval.max_count).speed(1.0).range(0..=100000));
             });
-            ui.label(RichText::new("Anzahl 0 = unbegrenzt. Jede Serie bekommt einen eigenen Ordner.").small().color(MUTED));
+            ui.label(RichText::new(tr("Anzahl 0 = unbegrenzt. Jede Serie bekommt einen eigenen Ordner.")).small().color(colors().muted));
         });
-        let it = if self.interval.active { format!("⏹ Stoppen ({} Fotos)", self.interval.count) } else { "⏱ Intervall starten".into() };
+        let it = if self.interval.active { trf!("⏹ Stoppen ({photos})", photos = lang::photos(self.interval.count)) } else { tr("⏱ Intervall starten").into() };
         if ui.add(big_button(&it, self.interval.active)).clicked() {
             self.toggle_interval();
         }
 
-        section(ui, "⏺ Video");
+        section(ui, tr("⏺ Video"));
         let (fw, fh) = self.frame_size();
         ui.add_enabled_ui(self.video.is_none(), |ui| {
             ui.horizontal(|ui| {
-                ui.label("Größe");
+                ui.label(tr("Größe"));
                 for s in [1u32, 2, 3, 4] {
                     ui.selectable_value(&mut self.video_scale, s, format!("{}×", s))
-                        .on_hover_text(format!("{}×{} Pixel", fw as u32 * s, fh as u32 * s));
+                        .on_hover_text(trf!("{w}×{h} Pixel", w = fw as u32 * s, h = fh as u32 * s));
                 }
             });
-            ui.checkbox(&mut self.video_with_csv, "Messwerte jedes Bildes als CSV dazu");
+            ui.checkbox(&mut self.video_with_csv, tr("Messwerte jedes Bildes als CSV dazu"));
         });
         let vt = if let Some(v) = &self.video {
-            format!("⏹ Stoppen ({}, {} Bilder)", fmt_dur(v.started.elapsed().as_secs()), v.frames)
+            trf!("⏹ Stoppen ({time}, {frames})", time = fmt_dur(v.started.elapsed().as_secs()), frames = lang::pictures(v.frames))
         } else {
-            "⏺ Video starten".into()
+            tr("⏺ Video starten").into()
         };
         if ui.add(big_button(&vt, self.video.is_some())).clicked() {
             self.toggle_video();
         }
-        ui.label(RichText::new("Format: AVI (Motion-JPEG), läuft in den meisten Playern.").small().color(MUTED));
+        ui.label(RichText::new(tr("Format: AVI (Motion-JPEG), läuft in den meisten Playern.")).small().color(colors().muted));
 
-        section(ui, "📡 Netzwerk-Stream");
+        section(ui, tr("📡 Netzwerk-Stream"));
         ui.add_enabled_ui(self.stream.is_none(), |ui| {
             ui.horizontal(|ui| {
-                ui.radio_value(&mut self.stream_network, true, "im Netzwerk");
-                ui.radio_value(&mut self.stream_network, false, "nur dieser PC");
-                ui.label("Port");
+                ui.radio_value(&mut self.stream_network, true, tr("im Netzwerk"));
+                ui.radio_value(&mut self.stream_network, false, tr("nur dieser PC"));
+                ui.label(tr("Port"));
                 ui.add(egui::DragValue::new(&mut self.stream_port).range(1024..=65535).speed(1.0));
             });
         });
         ui.horizontal(|ui| {
-            ui.label("Größe");
+            ui.label(tr("Größe"));
             for s in [1u32, 2, 3] {
                 ui.selectable_value(&mut self.stream_scale, s, format!("{}×", s));
             }
-            ui.label("Bilder/s");
+            ui.label(tr("Bilder/s"));
             egui::ComboBox::from_id_salt("stream_fps").width(50.0).selected_text(fmt_num(self.stream_fps, 0)).show_ui(ui, |ui| {
                 for f in [2.0f32, 5.0, 10.0, 15.0, 25.0] {
                     ui.selectable_value(&mut self.stream_fps, f, fmt_num(f, 0));
                 }
             });
         });
-        ui.checkbox(&mut self.remote_on, "Fernsteuerung im Browser erlauben (mit Passwort)");
+        ui.checkbox(&mut self.remote_on, tr("Fernsteuerung im Browser erlauben (mit Passwort)"));
         ui.add_enabled_ui(self.remote_on, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Passwort");
+                ui.label(tr("Passwort"));
                 ui.add(egui::TextEdit::singleline(&mut self.remote_pw).password(true).desired_width(160.0));
             });
             if self.remote_on && self.remote_pw.chars().count() < 4 {
-                ui.label(RichText::new("Mindestens 4 Zeichen – vorher bleibt die Steuerung gesperrt.").small().color(REC));
+                ui.label(RichText::new(tr("Mindestens 4 Zeichen – vorher bleibt die Steuerung gesperrt.")).small().color(colors().error));
             }
         });
-        let st = if let Some(s) = &self.stream { format!("⏹ Stream beenden ({} Zuschauer)", s.viewers()) } else { "📡 Stream starten".into() };
+        let st = if let Some(s) = &self.stream { trf!("⏹ Stream beenden ({viewers})", viewers = lang::viewers(s.viewers())) } else { tr("📡 Stream starten").into() };
         if ui.add(big_button(&st, self.stream.is_some())).clicked() {
             self.toggle_stream();
         }
         if let Some(s) = &self.stream {
-            ui.label(RichText::new("Im Browser öffnen:").small());
+            ui.label(RichText::new(tr("Im Browser öffnen:")).small());
             for u in s.urls() {
                 ui.hyperlink_to(RichText::new(&u).monospace(), &u);
             }
-            ui.label(RichText::new(format!("Für VLC/OBS: {}stream.mjpg", s.urls()[0])).small().color(MUTED));
+            ui.label(RichText::new(trf!("Für VLC/OBS: {url}stream.mjpg", url = s.urls()[0])).small().color(colors().muted));
             if self.remote_password().is_some() {
                 let u = format!("{}steuerung", s.urls()[0]);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Steuerung:").small());
+                    ui.label(RichText::new(tr("Steuerung:")).small());
                     ui.hyperlink_to(RichText::new(&u).monospace(), &u);
                 });
                 if s.sessions() > 0 {
-                    ui.label(RichText::new(format!("{} Steuerung(en) angemeldet", s.sessions())).small().color(ACCENT));
+                    ui.label(RichText::new(trf!("{n} Steuerung(en) angemeldet", n = s.sessions())).small().color(colors().accent));
                 }
             }
         }
         ui.label(
-            RichText::new("Zeigt Live-Bild mit Beschriftung und die Messwerte auf einer Webseite. Ansehen geht ohne Passwort – „im Netzwerk“ kann also jedes Gerät im selben Netz zusehen. Die Steuerseite verlangt das Passwort; es wird unverschlüsselt (HTTP) übertragen, daher nur in vertrauenswürdigen Netzen nutzen und kein Passwort verwenden, das woanders gilt. Das Passwort wird nicht gespeichert. Beim ersten Start fragt die Windows-Firewall nach.")
+            RichText::new(tr("Zeigt Live-Bild mit Beschriftung und die Messwerte auf einer Webseite. Ansehen geht ohne Passwort – „im Netzwerk“ kann also jedes Gerät im selben Netz zusehen. Die Steuerseite verlangt das Passwort; es wird unverschlüsselt (HTTP) übertragen, daher nur in vertrauenswürdigen Netzen nutzen und kein Passwort verwenden, das woanders gilt. Das Passwort wird nicht gespeichert. Beim ersten Start fragt die Windows-Firewall nach."))
                 .small()
-                .color(MUTED),
+                .color(colors().muted),
         );
 
-        section(ui, "💾 Rohdaten-Aufzeichnung");
-        let rt = if let Some(r) = &self.raw_rec { format!("⏹ Stoppen ({} Bilder, {})", r.frames, fmt_bytes(r.bytes())) } else { "💾 Rohdaten aufzeichnen".into() };
+        section(ui, tr("💾 Rohdaten-Aufzeichnung"));
+        let rt = if let Some(r) = &self.raw_rec { trf!("⏹ Stoppen ({frames}, {size})", frames = lang::pictures(r.frames), size = fmt_bytes(r.bytes())) } else { tr("💾 Rohdaten aufzeichnen").into() };
         if ui.add(big_button(&rt, self.raw_rec.is_some())).clicked() {
             self.toggle_raw();
         }
         ui.label(
-            RichText::new("Speichert die echten Messwerte jedes Bildes (ca. 2,4 MB/s). Mit „Aufnahme öffnen“ abspielen und mit anderen Emissionseinstellungen neu auswerten.")
+            RichText::new(tr("Speichert die echten Messwerte jedes Bildes (ca. 2,4 MB/s). Mit „Aufnahme öffnen“ abspielen und mit anderen Emissionseinstellungen neu auswerten."))
                 .small()
-                .color(MUTED),
+                .color(colors().muted),
         );
 
-        section(ui, "📝 Temperatur-Protokoll");
+        section(ui, tr("📝 Temperatur-Protokoll"));
         ui.add_enabled_ui(self.logger.is_none(), |ui| {
             ui.horizontal(|ui| {
-                ui.label("Eintrag alle");
-                ui.add(egui::DragValue::new(&mut self.log_every).speed(0.2).range(0.0..=3600.0).suffix(" s").max_decimals(1));
+                ui.label(tr("Eintrag alle"));
+                ui.add(egui::DragValue::new(&mut self.log_every).speed(0.2).range(0.0..=3600.0).suffix(" s").custom_formatter(|n, _| fmt_num(n as f32, 1)).custom_parser(parse_number));
             });
         });
-        let lt = if let Some((l, _)) = &self.logger { format!("⏹ Stoppen ({} Zeilen)", l.rows) } else { "📝 Protokoll starten".into() };
+        let lt = if let Some((l, _)) = &self.logger { trf!("⏹ Stoppen ({rows})", rows = lang::rows(l.rows)) } else { tr("📝 Protokoll starten").into() };
         if ui.add(big_button(&lt, self.logger.is_some())).clicked() {
             self.toggle_logger();
         }
-        ui.label(RichText::new("Schreibt Max, Min, Mittel, Bildmitte und alle Messwerkzeuge mit Uhrzeit in eine CSV-Datei.").small().color(MUTED));
+        ui.label(RichText::new(tr("Schreibt Max, Min, Mittel, Bildmitte und alle Messwerkzeuge mit Uhrzeit in eine CSV-Datei.")).small().color(colors().muted));
 
-        section(ui, "⚙ Einstellungen");
+        section(ui, tr("⚙ Einstellungen"));
         ui.label(
-            RichText::new("Darstellung, Emissionswerte, Messwerkzeuge mit Alarmgrenzen und Aufnahme-Optionen gelten beim nächsten Start wieder. Sie stehen nur auf diesem PC; das Passwort der Fernsteuerung wird nicht gespeichert.")
+            RichText::new(tr("Darstellung, Emissionswerte, Messwerkzeuge mit Alarmgrenzen und Aufnahme-Optionen gelten beim nächsten Start wieder. Sie stehen nur auf diesem PC; das Passwort der Fernsteuerung wird nicht gespeichert."))
                 .small()
-                .color(MUTED),
+                .color(colors().muted),
         );
         if !self.reset_ask {
-            self.reset_ask = ui.add_enabled(!self.is_recording(), egui::Button::new("Alles zurücksetzen …")).clicked();
+            self.reset_ask = ui.add_enabled(!self.is_recording(), egui::Button::new(tr("Alles zurücksetzen …"))).clicked();
         } else {
-            ui.label("Alle Einstellungen und Messwerkzeuge auf den Stand des ersten Starts setzen?");
+            ui.label(tr("Alle Einstellungen und Messwerkzeuge auf den Stand des ersten Starts setzen?"));
             ui.horizontal(|ui| {
-                if ui.add_enabled(!self.is_recording(), egui::Button::new("Ja, zurücksetzen")).clicked() {
+                if ui.add_enabled(!self.is_recording(), egui::Button::new(tr("Ja, zurücksetzen"))).clicked() {
                     self.reset_settings();
                     self.reset_ask = false;
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button(tr("Abbrechen")).clicked() {
                     self.reset_ask = false;
                 }
             });
@@ -4341,45 +4505,61 @@ impl ThermoApp {
         (start, end)
     }
 
+    /// Texts of the buttons that show and hide the curves.
+    fn curve_texts(&self) -> Vec<String> {
+        let picture = self.history.series.iter().filter(|s| s.key < KEY_TOOL).map(|s| format!("■ {}", s.name));
+        let tools = self.tools.iter().map(|t| {
+            let unit = if t.is_diff() { format!(" [{}]", t.unit(self.unit)) } else { String::new() };
+            format!("■ {}{unit}", t.name)
+        });
+        picture.chain(tools).collect()
+    }
+
+    fn curve_buttons(&mut self, ui: &mut egui::Ui) {
+        let mut texts = self.curve_texts().into_iter();
+        let button = |on: bool, color: Color32, text: Option<String>| {
+            let text = RichText::new(text.unwrap_or_default()).color(if on { readable(color, theme::TEXT) } else { colors().muted });
+            egui::Button::new(text).selected(on).small()
+        };
+        for s in self.history.series.iter_mut().filter(|s| s.key < KEY_TOOL) {
+            if ui.add(button(s.visible, s.color, texts.next())).clicked() {
+                s.visible = !s.visible;
+            }
+        }
+        for t in &mut self.tools {
+            let mut r = ui.add(button(t.in_chart, t.color, texts.next()));
+            if t.is_diff() {
+                r = r.on_hover_text(tr("Differenzen haben eine eigene Skala am rechten Rand"));
+            }
+            if r.clicked() {
+                t.in_chart = !t.in_chart;
+            }
+        }
+    }
+
     fn chart_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        let mut curves_fit = true;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("📈 Temperaturverlauf").strong().size(15.0));
+            ui.label(RichText::new(tr("📈 Temperaturverlauf")).strong().size(15.0));
             ui.add_space(10.0);
-            for (w, n) in [(60.0, "1 min"), (120.0, "2 min"), (600.0, "10 min"), (1800.0, "30 min"), (3600.0, "1 h"), (0.0, "alles")] {
+            for (w, n) in [(60.0, tr("1 min")), (120.0, tr("2 min")), (600.0, tr("10 min")), (1800.0, tr("30 min")), (3600.0, tr("1 h")), (0.0, tr("alles"))] {
                 if ui.selectable_label(self.chart_zoom.is_none() && self.chart_window == w, n).clicked() {
                     self.chart_window = w;
                     self.chart_zoom = None;
                 }
             }
-            if self.chart_zoom.is_some() && ui.add(egui::Button::new("🔍 ✕").selected(true)).on_hover_text("Vergrößerung aufheben (Doppelklick in den Verlauf)").clicked() {
+            if self.chart_zoom.is_some() && ui.add(egui::Button::new("🔍 ✕").selected(true)).on_hover_text(tr("Vergrößerung aufheben (Doppelklick in den Verlauf)")).clicked() {
                 self.chart_zoom = None;
             }
             ui.separator();
-            // the buttons at the right stay free, however many tools there are
-            let room = (ui.available_width() - 330.0).max(60.0);
-            egui::ScrollArea::horizontal().id_salt("curves").max_width(room).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            for s in self.history.series.iter_mut() {
-                if s.key >= KEY_TOOL {
-                    continue;
-                }
-                let txt = RichText::new(format!("■ {}", s.name)).color(if s.visible { s.color } else { MUTED });
-                if ui.add(egui::Button::new(txt).selected(s.visible).small()).clicked() {
-                    s.visible = !s.visible;
-                }
+            // beside the buttons at the right, or in rows of their own
+            let texts = self.curve_texts();
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            curves_fit = buttons_width(ui, &texts) <= ui.available_width() - 330.0;
+            if curves_fit {
+                self.curve_buttons(ui);
             }
-            for t in &mut self.tools {
-                let unit = if t.is_diff() { format!(" [{}]", t.unit(self.unit)) } else { String::new() };
-                let txt = RichText::new(format!("■ {}{unit}", t.name)).color(if t.in_chart { t.color } else { MUTED });
-                let mut r = ui.add(egui::Button::new(txt).selected(t.in_chart).small());
-                if t.is_diff() {
-                    r = r.on_hover_text("Differenzen haben eine eigene Skala am rechten Rand");
-                }
-                if r.clicked() {
-                    t.in_chart = !t.in_chart;
-                }
-            }
-            });
             for t in &self.tools {
                 for (k, name, col, _, vis) in tool_series(t, &t.reading) {
                     if let Some(s) = self.history.series.iter_mut().find(|s| s.key == k) {
@@ -4390,16 +4570,16 @@ impl ThermoApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("CSV-Export").on_hover_text("Ganzen Verlauf als CSV speichern").clicked() {
+                if ui.button(tr("CSV-Export")).on_hover_text(tr("Ganzen Verlauf als CSV speichern")).clicked() {
                     self.export_history();
                 }
-                if ui.button("Leeren").clicked() {
+                if ui.button(tr("Leeren")).clicked() {
                     self.history.clear();
                     self.chart_zoom = None;
                 }
                 if ui
                     .add(egui::Button::new(if self.chart_paused { "▶" } else { "⏸" }).selected(self.chart_paused))
-                    .on_hover_text("Anzeige anhalten (Messung läuft weiter)")
+                    .on_hover_text(tr("Anzeige anhalten (Messung läuft weiter)"))
                     .clicked()
                 {
                     self.chart_paused = !self.chart_paused;
@@ -4413,9 +4593,15 @@ impl ThermoApp {
                         }
                     })
                     .response
-                    .on_hover_text("Abstand der Messwerte im Verlauf");
+                    .on_hover_text(tr("Abstand der Messwerte im Verlauf"));
             });
         });
+        if !curves_fit {
+            // at most two rows, the rest by scrolling: the chart needs the room
+            egui::ScrollArea::vertical().id_salt("curves").max_height(46.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| self.curve_buttons(ui));
+            });
+        }
         let file_curve = matches!(&self.source, Source::Playback(pb) if pb.store.frames() > 1);
         if file_curve {
             self.chart_now = self.history.times.last().copied().unwrap_or(0.0);
@@ -4451,24 +4637,24 @@ impl ThermoApp {
             return;
         }
         egui::Panel::top("notice")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(110, 34, 30)).inner_margin(egui::Margin::symmetric(12, 6)))
+            .frame(egui::Frame::new().fill(colors().notice).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| {
                 if let Some(o) = &self.outage {
                     let mut stop = false;
                     ui.horizontal(|ui| {
-                        stop = ui.button("Nicht weiter suchen").clicked();
-                        let rec = if self.is_recording() { " Laufende Aufnahmen bleiben offen." } else { "" };
-                        let t = format!("⚠ Kamera getrennt seit {} s – sie wird gesucht und wieder verbunden.{rec}", o.since.elapsed().as_secs());
+                        stop = ui.button(tr("Nicht weiter suchen")).clicked();
+                        let rec = if self.is_recording() { tr(" Laufende Aufnahmen bleiben offen.") } else { "" };
+                        let t = trf!("⚠ Kamera getrennt seit {secs} s – sie wird gesucht und wieder verbunden.{rec}", secs = o.since.elapsed().as_secs(), rec = rec);
                         ui.label(RichText::new(t).color(Color32::WHITE).strong());
                     });
                     if stop {
                         self.stop_source();
-                        self.status = "Kamera getrennt".into();
+                        self.status = Status::Lost;
                     }
                 }
                 if let Some(n) = self.notice.clone() {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("OK").clicked() {
+                        if ui.button(tr("OK")).clicked() {
                             self.notice = None;
                         }
                         ui.label(RichText::new(format!("⚠ {n}")).color(Color32::WHITE).strong());
@@ -4480,33 +4666,46 @@ impl ThermoApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let (col, txt) = match &self.source {
-                Source::Camera(_) => (Color32::from_rgb(80, 220, 120), "LIVE"),
-                Source::Demo(_) => (ACCENT, "DEMO"),
-                Source::Playback(_) => (COLD, "WIEDERGABE"),
-                Source::None => (MUTED, "AUS"),
+                Source::Camera(_) => (colors().ok, tr("LIVE")),
+                Source::Demo(_) => (colors().accent, tr("DEMO")),
+                Source::Playback(_) => (colors().cold, tr("WIEDERGABE")),
+                Source::None => (colors().muted, tr("AUS")),
             };
             let silent = self.last_cam_frame.elapsed().as_secs();
             if matches!(self.source, Source::Camera(_)) && silent >= 5 {
-                ui.label(RichText::new(format!("⚠ seit {silent} s kein Bild von der Kamera")).color(REC).strong());
+                ui.label(RichText::new(trf!("⚠ seit {silent} s kein Bild von der Kamera", silent = silent)).color(colors().error).strong());
             }
             ui.label(RichText::new(format!("● {txt}")).color(col).strong());
-            ui.label(RichText::new(&self.status).color(Color32::from_gray(200)));
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() * 0.4).max(120.0));
+                ui.add(egui::Label::new(RichText::new(self.status.text()).color(colors().text)).truncate());
+            });
             ui.separator();
             let (w, h) = self.frame_size();
-            ui.label(RichText::new(format!("{}×{} Pixel", w, h)).color(MUTED));
-            ui.label(RichText::new(format!("{} Bilder/s", self.frame_times.len())).color(MUTED));
-            ui.label(RichText::new(format!("ε {}", fmt_num(self.emission.emissivity, 2))).color(MUTED));
+            ui.label(RichText::new(trf!("{w}×{h} Pixel", w = w, h = h)).color(colors().muted));
+            ui.label(RichText::new(trf!("{n} Bilder/s", n = self.frame_times.len())).color(colors().muted));
+            ui.label(RichText::new(format!("ε {}", fmt_num(self.emission.emissivity, 2))).color(colors().muted));
             if let Some(s) = &self.stream {
                 ui.separator();
-                ui.label(RichText::new(format!("📡 Stream: {} Zuschauer", s.viewers())).color(ACCENT));
+                ui.label(RichText::new(trf!("📡 Stream: {viewers}", viewers = lang::viewers(s.viewers()))).color(colors().accent));
             }
             if let Some(c) = &self.can {
                 ui.separator();
-                let col = if c.errors() > 0 { REC } else { ACCENT };
-                ui.label(RichText::new(format!("🚌 CAN: {} gesendet", c.sent())).color(col));
+                let col = if c.errors() > 0 { colors().error } else { colors().accent };
+                ui.label(RichText::new(trf!("🚌 CAN: {n} gesendet", n = c.sent())).color(col));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("Speicherort: {}", self.out_dir.display())).color(MUTED).small());
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let room = ui.available_width() - 12.0;
+                let text = |folder: &str| trf!("Speicherort: {folder}", folder = folder);
+                let full = self.out_dir.display().to_string();
+                let fits = |p: &str| ui.painter().layout_no_wrap(text(p), font.clone(), Color32::WHITE).size().x <= room;
+                if let Some(p) = short_path(&full, fits) {
+                    let r = ui.label(RichText::new(text(&p)).color(colors().muted).small());
+                    if p != full {
+                        r.on_hover_text(full);
+                    }
+                }
             });
         });
     }
@@ -4520,48 +4719,48 @@ impl ThermoApp {
         let Some(imp) = &mut self.csv_import else { return };
         let mut go = false;
         let mut cancel = false;
-        egui::Window::new("CSV-Tabelle öffnen")
+        egui::Window::new(tr("CSV-Tabelle öffnen"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 let n = imp.paths.len();
-                ui.label(if n == 1 { "1 Tabelle gewählt.".to_string() } else { format!("{n} Tabellen gewählt (werden als Serie geöffnet).") });
+                ui.label(if n == 1 { tr("1 Tabelle gewählt.").to_string() } else { trf!("{n} Tabellen gewählt (werden als Serie geöffnet).", n = n) });
                 ui.add_space(4.0);
-                ui.label("In der Tabelle stehen fertig berechnete Temperaturen. Damit Sie sie mit anderen Werten neu auswerten können, braucht das Programm die Einstellungen, mit denen sie gespeichert wurden:");
+                ui.label(tr("In der Tabelle stehen fertig berechnete Temperaturen. Damit Sie sie mit anderen Werten neu auswerten können, braucht das Programm die Einstellungen, mit denen sie gespeichert wurden:"));
                 ui.add_space(6.0);
                 let e = &mut imp.settings;
                 egui::Grid::new("csvset").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label("Emissionsgrad ε");
-                    ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.01).range(0.01..=1.0).fixed_decimals(2));
+                    ui.label(tr("Emissionsgrad ε"));
+                    ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.01).range(0.01..=1.0).custom_formatter(|n, _| fmt_num(n as f32, 2)).custom_parser(parse_number));
                     ui.end_row();
-                    ui.label("Reflektierte Temperatur");
+                    ui.label(tr("Reflektierte Temperatur"));
                     ui.add(temp_dv(&mut e.reflected_c, unit));
                     ui.end_row();
-                    ui.label("Lufttemperatur");
+                    ui.label(tr("Lufttemperatur"));
                     ui.add(temp_dv(&mut e.ambient_c, unit));
                     ui.end_row();
-                    ui.label("Entfernung");
-                    ui.add(egui::DragValue::new(&mut e.distance_m).speed(0.05).range(0.0..=100.0).suffix(" m").max_decimals(2));
+                    ui.label(tr("Entfernung"));
+                    ui.add(egui::DragValue::new(&mut e.distance_m).speed(0.05).range(0.0..=100.0).suffix(" m").custom_formatter(|n, _| fmt_num(n as f32, 2)).custom_parser(parse_number));
                     ui.end_row();
                     let mut hum = e.humidity * 100.0;
-                    ui.label("Luftfeuchte");
+                    ui.label(tr("Luftfeuchte"));
                     if ui.add(egui::DragValue::new(&mut hum).speed(1.0).range(0.0..=100.0).suffix(" %").max_decimals(0)).changed() {
                         e.humidity = hum / 100.0;
                     }
                     ui.end_row();
-                    ui.label("Korrektur (Offset)");
+                    ui.label(tr("Korrektur (Offset)"));
                     ui.add(diff_dv(&mut e.offset_c, unit).range(-20.0..=20.0));
                     ui.end_row();
                 });
-                ui.label(RichText::new("Vorbelegt sind die aktuellen Einstellungen. Wissen Sie es nicht genau, lassen Sie sie so – angezeigt werden dann genau die Werte aus der Tabelle.").small().color(MUTED));
+                ui.label(RichText::new(tr("Vorbelegt sind die aktuellen Einstellungen. Wissen Sie es nicht genau, lassen Sie sie so – angezeigt werden dann genau die Werte aus der Tabelle.")).small().color(colors().muted));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(big_button("Öffnen", false)).clicked() {
+                    if ui.add(big_button(tr("Öffnen"), false)).clicked() {
                         go = true;
                     }
-                    if ui.button("Abbrechen").clicked() {
+                    if ui.button(tr("Abbrechen")).clicked() {
                         cancel = true;
                     }
                 });
@@ -4577,7 +4776,7 @@ impl ThermoApp {
 
     fn analysis_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_analysis;
-        egui::Window::new("📊 Rohdaten-Auswertung")
+        egui::Window::new(tr("📊 Rohdaten-Auswertung"))
             .open(&mut open)
             .default_size([520.0, 560.0])
             .default_pos([380.0, 120.0])
@@ -4588,18 +4787,18 @@ impl ThermoApp {
     fn analysis_ui(&mut self, ui: &mut egui::Ui) {
         let (w, h) = self.frame_size();
         if self.temps.len() != w * h {
-            ui.label("Noch kein Bild.");
+            ui.label(tr("Noch kein Bild."));
             return;
         }
         ui.horizontal(|ui| {
-            ui.label("Bereich:");
+            ui.label(tr("Bereich:"));
             let cur = self
                 .analysis_region
                 .and_then(|id| self.tools.iter().find(|t| t.id == id))
                 .map(|t| format!("{} ({})", t.name, t.kind_name()))
-                .unwrap_or_else(|| "Gesamtes Bild".into());
+                .unwrap_or_else(|| tr("Gesamtes Bild").into());
             egui::ComboBox::from_id_salt("region").width(180.0).selected_text(cur).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.analysis_region, None, "Gesamtes Bild");
+                ui.selectable_value(&mut self.analysis_region, None, tr("Gesamtes Bild"));
                 for t in &self.tools {
                     if !t.shape.single() {
                         ui.selectable_value(&mut self.analysis_region, Some(t.id), format!("{} ({})", t.name, t.kind_name()));
@@ -4607,8 +4806,8 @@ impl ThermoApp {
                 }
             });
             if self.frozen {
-                ui.label(RichText::new("Standbild").color(ACCENT));
-            } else if ui.button("⏸ Standbild").clicked() {
+                ui.label(RichText::new(tr("Standbild")).color(colors().accent));
+            } else if ui.button(tr("⏸ Standbild")).clicked() {
                 self.set_frozen(true);
             }
         });
@@ -4622,34 +4821,34 @@ impl ThermoApp {
         let u = self.unit;
         let above = raw_vals.iter().filter(|v| **v >= self.analysis_threshold).count();
         egui::Grid::new("stats").num_columns(4).spacing([18.0, 6.0]).striped(true).show(ui, |ui| {
-            ui.label("Maximum");
-            ui.label(RichText::new(fmt_t(st.max, u)).color(HOT).strong());
-            ui.label("Minimum");
-            ui.label(RichText::new(fmt_t(st.min, u)).color(COLD).strong());
+            ui.label(tr("Maximum"));
+            ui.label(RichText::new(fmt_t(st.max, u)).color(colors().hot).strong());
+            ui.label(tr("Minimum"));
+            ui.label(RichText::new(fmt_t(st.min, u)).color(colors().cold).strong());
             ui.end_row();
-            ui.label("Mittelwert");
+            ui.label(tr("Mittelwert"));
             ui.label(RichText::new(fmt_t(st.mean, u)).strong());
-            ui.label("Median");
+            ui.label(tr("Median"));
             ui.label(RichText::new(fmt_t(st.median, u)).strong());
             ui.end_row();
-            ui.label("Streuung (σ)");
+            ui.label(tr("Streuung (σ)"));
             ui.label(format!("{} {}", fmt_num(u.from_diff(st.std), 2), u.diff_label()));
-            ui.label("Spannweite");
+            ui.label(tr("Spannweite"));
             ui.label(format!("{} {}", fmt_num(u.from_diff(st.max - st.min), 1), u.diff_label()));
             ui.end_row();
-            ui.label("Pixel");
+            ui.label(tr("Pixel"));
             ui.label(format!("{}", st.count));
-            ui.label("Emissionsgrad");
+            ui.label(tr("Emissionsgrad"));
             ui.label(fmt_num(eps, 2));
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            ui.label("Anteil über");
+            ui.label(tr("Anteil über"));
             ui.add(temp_dv(&mut self.analysis_threshold, self.unit));
-            ui.label(RichText::new(format!("{} %  ({} Pixel)", fmt_num(above as f32 * 100.0 / st.count as f32, 1), above)).strong());
+            ui.label(RichText::new(trf!("{percent} %  ({n} Pixel)", percent = fmt_num(above as f32 * 100.0 / st.count as f32, 1), n = above)).strong());
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Häufigkeitsverteilung (Histogramm)").strong());
+        ui.label(RichText::new(tr("Häufigkeitsverteilung (Histogramm)")).strong());
         let bins = 60usize;
         let span = (st.max - st.min).max(0.1);
         let mut hist = vec![0u32; bins];
@@ -4660,7 +4859,7 @@ impl ThermoApp {
         let hmax = *hist.iter().max().unwrap_or(&1) as f32;
         let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 130.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(r, 4.0, Color32::from_rgb(18, 20, 26));
+        p.rect_filled(r, 4.0, colors().plot);
         let inner = r.shrink2(Vec2::new(8.0, 16.0));
         let bw = inner.width() / bins as f32;
         for (i, c) in hist.iter().enumerate() {
@@ -4674,8 +4873,8 @@ impl ThermoApp {
             p.rect_filled(br, 1.0, self.pal_lut[idx]);
         }
         let f = FontId::proportional(11.0);
-        p.text(Pos2::new(inner.left(), r.bottom() - 2.0), Align2::LEFT_BOTTOM, fmt_t(st.min, u), f.clone(), MUTED);
-        p.text(Pos2::new(inner.right(), r.bottom() - 2.0), Align2::RIGHT_BOTTOM, fmt_t(st.max, u), f.clone(), MUTED);
+        p.text(Pos2::new(inner.left(), r.bottom() - 2.0), Align2::LEFT_BOTTOM, fmt_t(st.min, u), f.clone(), colors().muted);
+        p.text(Pos2::new(inner.right(), r.bottom() - 2.0), Align2::RIGHT_BOTTOM, fmt_t(st.max, u), f.clone(), colors().muted);
         if let Some(pos) = resp.hover_pos() {
             if inner.contains(pos) {
                 let i = (((pos.x - inner.left()) / bw) as usize).min(bins - 1);
@@ -4684,19 +4883,19 @@ impl ThermoApp {
                 p.text(
                     Pos2::new(inner.left(), r.top() + 2.0),
                     Align2::LEFT_TOP,
-                    format!("{} – {}: {} Pixel", fmt_num(u.from_c(a), 1), fmt_t(b, u), hist[i]),
+                    trf!("{a} – {b}: {n} Pixel", a = fmt_num(u.from_c(a), 1), b = fmt_t(b, u), n = hist[i]),
                     f.clone(),
-                    Color32::WHITE,
+                    colors().strong,
                 );
             }
         }
         if is_line && raw_vals.len() > 1 {
             let prof = &raw_vals;
             ui.add_space(6.0);
-            ui.label(RichText::new("Temperaturprofil entlang der Linie").strong());
+            ui.label(RichText::new(tr("Temperaturprofil entlang der Linie")).strong());
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 130.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(r, 4.0, Color32::from_rgb(18, 20, 26));
+            p.rect_filled(r, 4.0, colors().plot);
             let inner = r.shrink2(Vec2::new(40.0, 12.0));
             let pts: Vec<Pos2> = prof
                 .iter()
@@ -4708,30 +4907,30 @@ impl ThermoApp {
                     )
                 })
                 .collect();
-            p.line(pts, Stroke::new(2.0, ACCENT));
-            p.text(Pos2::new(inner.left() - 4.0, inner.top()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.max), 1), f.clone(), MUTED);
-            p.text(Pos2::new(inner.left() - 4.0, inner.bottom()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.min), 1), f.clone(), MUTED);
+            p.line(pts, Stroke::new(2.0, colors().accent));
+            p.text(Pos2::new(inner.left() - 4.0, inner.top()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.max), 1), f.clone(), colors().muted);
+            p.text(Pos2::new(inner.left() - 4.0, inner.bottom()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.min), 1), f.clone(), colors().muted);
             if let Some(pos) = resp.hover_pos() {
                 if inner.contains(pos) {
                     let i = (((pos.x - inner.left()) / inner.width()) * (prof.len() - 1) as f32).round() as usize;
                     let v = prof[i.min(prof.len() - 1)];
-                    p.text(Pos2::new(inner.right(), r.top() + 2.0), Align2::RIGHT_TOP, format!("Pixel {}: {}", i, fmt_t(v, u)), f.clone(), Color32::WHITE);
+                    p.text(Pos2::new(inner.right(), r.top() + 2.0), Align2::RIGHT_TOP, trf!("Pixel {n}: {t}", n = i, t = fmt_t(v, u)), f.clone(), colors().strong);
                 }
             }
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Temperatur-Tabelle (CSV)").on_hover_text("Jedes Pixel des aktuellen Bildes in °C").clicked() {
+            if ui.button(tr("Temperatur-Tabelle (CSV)")).on_hover_text(tr("Jedes Pixel des aktuellen Bildes in °C")).clicked() {
                 if let Ok(dir) = self.ensure_out_dir() {
                     let p = dir.join(format!("{}.csv", free_base(&dir, &timestamp_name("temperaturen"), &[".csv"])));
                     let r = save_matrix_csv(&self.temps, w, h, &self.csv_style(), &p);
                     self.log(match r {
-                        Ok(()) => format!("Temperatur-Tabelle gespeichert: {}", p.display()),
-                        Err(e) => format!("Speichern fehlgeschlagen: {e}"),
+                        Ok(()) => trf!("Temperatur-Tabelle gespeichert: {path}", path = p.display()),
+                        Err(e) => trf!("Speichern fehlgeschlagen: {e}", e = e),
                     });
                 }
             }
-            if ui.button("Rohbild speichern (.tcraw)").clicked() {
+            if ui.button(tr("Rohbild speichern (.tcraw)")).clicked() {
                 if let (Ok(dir), Some(f)) = (self.ensure_out_dir(), self.frame.clone()) {
                     let p = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohbild"), &[".tcraw", ".tcraw.txt"])));
                     let r = save_raw_single(&f, p.clone());
@@ -4739,18 +4938,18 @@ impl ThermoApp {
                         self.write_sidecar(&p, self.picture_time());
                     }
                     self.log(match r {
-                        Ok(()) => format!("Rohbild gespeichert: {}", p.display()),
-                        Err(e) => format!("Speichern fehlgeschlagen: {e}"),
+                        Ok(()) => trf!("Rohbild gespeichert: {path}", path = p.display()),
+                        Err(e) => trf!("Speichern fehlgeschlagen: {e}", e = e),
                     });
                 }
             }
-            if ui.button("📂 Aufnahme öffnen").clicked() {
+            if ui.button(tr("📂 Aufnahme öffnen")).clicked() {
                 self.open_playback();
             }
-            if ui.button("📄 Messbericht …").clicked() {
+            if ui.button(tr("📄 Messbericht …")).clicked() {
                 self.report.open = true;
             }
-            if ui.button("⇄ Vergleichen …").on_hover_text("Unterschied zu einer anderen Aufnahme oder einem gemerkten Bild").clicked() {
+            if ui.button(tr("⇄ Vergleichen …")).on_hover_text(tr("Unterschied zu einer anderen Aufnahme oder einem gemerkten Bild")).clicked() {
                 self.show_compare = true;
             }
         });
@@ -5109,7 +5308,10 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 fn label_box(p: &egui::Painter, pos: Pos2, text: &str, color: Color32, font: &FontId) {
-    let g = p.layout_no_wrap(text.to_string(), font.clone(), color);
+    galley_box(p, pos, p.layout_no_wrap(text.to_string(), font.clone(), color), color);
+}
+
+fn galley_box(p: &egui::Painter, pos: Pos2, g: std::sync::Arc<egui::Galley>, color: Color32) {
     let r = Rect::from_min_size(pos, g.size() + Vec2::new(8.0, 4.0));
     p.rect_filled(r, 3.0, Color32::from_black_alpha(170));
     p.galley(r.min + Vec2::new(4.0, 2.0), g, color);
@@ -5148,21 +5350,37 @@ fn triangle(p: &egui::Painter, c: Pos2, up: bool, color: Color32) {
 }
 
 fn readout(ui: &mut egui::Ui, title: &str, value: &str, color: Color32) {
-    egui::Frame::new().fill(CARD).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+    egui::Frame::new().fill(colors().card).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).small().color(MUTED));
+        ui.label(RichText::new(title).small().color(colors().muted));
         ui.label(RichText::new(value).size(20.0).strong().color(color));
     });
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(10.0);
-    ui.label(RichText::new(title).strong().size(14.0).color(ACCENT));
+    ui.label(RichText::new(title).strong().size(14.0).color(colors().accent));
     ui.add_space(2.0);
 }
 
+/// Width of a row of buttons with these texts.
+fn buttons_width(ui: &egui::Ui, texts: &[&str]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let (pad, gap) = (ui.spacing().button_padding.x * 2.0, ui.spacing().item_spacing.x);
+    texts.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + pad + gap).sum()
+}
+
+/// The end of a folder's path, which says more than its beginning.
+fn short_path(path: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    if fits(path) {
+        return Some(path.to_string());
+    }
+    // from one folder to the next; the last one always stays whole
+    path.char_indices().filter(|(_, c)| matches!(c, '\\' | '/')).map(|(i, _)| format!("…{}", &path[i..])).find(|p| fits(p))
+}
+
 fn rec_button(ui: &mut egui::Ui, text: &str, active: bool, tip: &str) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).color(if active { Color32::WHITE } else { Color32::from_gray(220) })).fill(if active { REC } else { CARD });
+    let b = egui::Button::new(RichText::new(text).color(if active { Color32::WHITE } else { colors().text })).fill(if active { REC } else { colors().card });
     ui.add(b).on_hover_text(tip)
 }
 
@@ -5184,34 +5402,10 @@ fn fmt_bytes(b: u64) -> String {
     }
 }
 
-fn setup_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = Color32::from_rgb(16, 18, 22);
-    v.faint_bg_color = Color32::from_rgb(32, 35, 43);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.inactive.bg_fill = CARD;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 57, 70);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(64, 70, 86);
-    v.widgets.inactive.corner_radius = CornerRadius::same(5);
-    v.widgets.hovered.corner_radius = CornerRadius::same(5);
-    v.widgets.active.corner_radius = CornerRadius::same(5);
-    v.window_corner_radius = CornerRadius::same(8);
-    ctx.set_visuals_of(egui::Theme::Dark, v);
-    ctx.style_mut_of(egui::Theme::Dark, |s| {
-        s.spacing.item_spacing = Vec2::new(7.0, 6.0);
-        s.spacing.button_padding = Vec2::new(9.0, 4.0);
-        s.spacing.interact_size.y = 24.0;
-    });
-}
-
 impl eframe::App for ThermoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        theme::follow(&ctx);
         self.poll_sources(&ctx);
         self.export_tick(&ctx);
         self.process(&ctx);
@@ -5222,31 +5416,39 @@ impl eframe::App for ThermoApp {
         self.shortcuts(&ctx);
 
         egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(8, 8)))
+            .frame(egui::Frame::new().fill(colors().bar).inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.top_bar(ui));
         self.notice_strip(ui);
         self.offer_ui(ui);
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(10, 4)))
+            .frame(egui::Frame::new().fill(colors().bar).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui));
         egui::Panel::bottom("chart")
             .resizable(true)
             .default_size(230.0)
             .min_size(140.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 6)))
+            .frame(egui::Frame::new().fill(colors().panel).inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ui, |ui| self.chart_panel(ui));
         egui::Panel::right("side")
             .resizable(true)
             .default_size(350.0)
             .min_size(300.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 4)))
+            .frame(egui::Frame::new().fill(colors().panel).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.side_panel(ui));
+        let columns = if ui.available_height() < Self::TOOLS_HEIGHT { 2 } else { 1 };
         egui::Panel::left("tools")
-            .exact_size(56.0)
-            .frame(egui::Frame::new().fill(Color32::from_rgb(24, 26, 32)).inner_margin(egui::Margin::symmetric(6, 4)))
-            .show(ui, |ui| self.tool_bar(ui));
+            .exact_size(if columns == 1 { 56.0 } else { 104.0 })
+            .frame(egui::Frame::new().fill(colors().strip).inner_margin(egui::Margin::symmetric(6, 4)))
+            .show(ui, |ui| {
+                if columns == 1 {
+                    self.tool_bar(ui, 1);
+                } else {
+                    // still too low with a large chart: scroll
+                    egui::ScrollArea::vertical().id_salt("tools").auto_shrink([false, false]).show(ui, |ui| self.tool_bar(ui, columns));
+                }
+            });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(10))
+            .frame(egui::Frame::new().fill(colors().bg).inner_margin(10))
             .show(ui, |ui| self.image_view(ui));
         if self.show_analysis {
             self.analysis_window(&ctx);
@@ -5266,7 +5468,7 @@ impl eframe::App for ThermoApp {
             let r = ctx.content_rect();
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
             p.rect_filled(r, 0.0, Color32::from_black_alpha(170));
-            p.text(r.center(), Align2::CENTER_CENTER, "Loslassen zum Öffnen\n(.tcraw, .csv oder Ordner einer Intervall-Serie)", FontId::proportional(24.0), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, tr("Loslassen zum Öffnen\n(.tcraw, .csv oder Ordner einer Intervall-Serie)"), FontId::proportional(24.0), Color32::WHITE);
         }
 
         // keep the curve of an opened recording/series in step with tools and emission settings
@@ -5299,7 +5501,9 @@ impl eframe::App for ThermoApp {
                 if let Some(list) = std::env::var_os("WBS_OPEN") {
                     let paths: Vec<PathBuf> = list.to_string_lossy().split(';').map(PathBuf::from).collect();
                     self.open_paths(paths);
-                    if let Some(imp) = self.csv_import.take() {
+                    // WBS_DEMO=import: leave the question for the settings of a table open
+                    let ask = std::env::var("WBS_DEMO").is_ok_and(|v| v == "import");
+                    if let Some(imp) = self.csv_import.take_if(|_| !ask) {
                         self.finish_csv_import(imp);
                     }
                 }
@@ -5398,9 +5602,9 @@ impl eframe::App for ThermoApp {
         self.can = None;
         self.stream = None;
         self.stop_video();
-        self.stop_raw_recording("beendet");
+        self.stop_raw_recording(tr("beendet"));
         self.stop_logger();
-        self.cancel_export("Programm beendet");
+        self.cancel_export(tr("Programm beendet"));
         self.end_alarms();
         self.data_tick(); // removes the note about running recordings
         self.settings_tick(true);
@@ -5429,14 +5633,14 @@ fn diff_dv(v: &mut f32, unit: TempUnit) -> egui::DragValue<'_> {
 
 fn own_eps_box(ui: &mut egui::Ui, e: &mut Option<f32>, picture: f32) {
     let mut own = e.is_some();
-    if ui.checkbox(&mut own, RichText::new("eigenes ε").small()).on_hover_text("Eigener Emissionsgrad für ein Bauteil aus anderem Material als der Rest des Bildes").changed() {
+    if ui.checkbox(&mut own, RichText::new(tr("eigenes ε")).small()).on_hover_text(tr("Eigener Emissionsgrad für ein Bauteil aus anderem Material als der Rest des Bildes")).changed() {
         *e = own.then_some(picture);
     }
 }
 
 fn own_eps_value(ui: &mut egui::Ui, e: &mut Option<f32>) {
     if let Some(e) = e {
-        ui.add(eps_dv(e).prefix("ε ")).on_hover_text("Emissionsgrad nur für dieses Werkzeug");
+        ui.add(eps_dv(e).prefix("ε ")).on_hover_text(tr("Emissionsgrad nur für dieses Werkzeug"));
     }
 }
 
@@ -5456,6 +5660,16 @@ fn parse_number(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_folders_keep_their_end() {
+        let p = r"C:\Messungen\Halle 3\Wärmebild-Studio";
+        let short = |n: usize| short_path(p, |s| s.chars().count() <= n);
+        assert_eq!(short(80).as_deref(), Some(p));
+        assert_eq!(short(28).as_deref(), Some(r"…\Halle 3\Wärmebild-Studio"));
+        assert_eq!(short(20).as_deref(), Some(r"…\Wärmebild-Studio"));
+        assert_eq!(short(5), None);
+    }
 
     /// 10×10 picture whose temperature is the x coordinate.
     fn ramp() -> Vec<f32> {
@@ -6015,6 +6229,62 @@ mod tests {
         app.tools[1].hi_metric = Metric::Min;
         app.undo_step(true);
         assert_eq!(app.tools[1].hi_metric, Metric::Avg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Language and design: files of older versions, saving, starting again.
+    #[test]
+    fn language_and_design_are_saved() {
+        let (mut app, _cmds, dir) = test_app("sprache");
+        assert_eq!((app.lang, app.design), (LangChoice::Auto, Design::Dark));
+        let text = app.settings_text();
+        let old: String = text.lines().filter(|l| !l.starts_with("sprache") && !l.starts_with("design")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(old, text);
+        assert!(app.apply_settings(Values::parse(&old).unwrap()).is_empty());
+        assert_eq!((app.lang, app.design), (LangChoice::Auto, Design::Dark));
+        (app.lang, app.design) = (LangChoice::En, Design::Light);
+        app.use_language();
+        let text = app.settings_text();
+        assert!(text.contains("sprache = en\n") && text.contains("design = hell\n"), "{text}");
+        lang::set(lang::Lang::De);
+        let (mut next, _cmds) = start_app(&dir.join("zwei"));
+        assert!(next.apply_settings(Values::parse(&text).unwrap()).is_empty());
+        assert_eq!((next.lang, next.design, lang::lang()), (LangChoice::En, Design::Light, lang::Lang::En));
+        assert_eq!(next.settings_text(), text);
+        // unknown values change nothing
+        next.apply_settings(Values::parse(&text.replace("sprache = en", "sprache = xx").replace("design = hell", "design = bunt")).unwrap());
+        assert_eq!((next.lang, next.design), (LangChoice::En, Design::Light));
+        lang::set(lang::Lang::De);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What other programs or this one read again is the same in every language.
+    #[test]
+    fn files_do_not_depend_on_the_language() {
+        let (mut app, dir) = measuring_app("sprache_dateien");
+        app.current_material();
+        let files = |app: &ThermoApp| {
+            let ids = app.csv_ids();
+            let start = Instant::now();
+            let (signals, values) = app.can_signals();
+            let mut row = app.csv_row(&ids, start);
+            row.drain(..2); // time
+            let json = |s: String| s.split_once("\"quelle\"").map(|p| p.1.to_string()).unwrap();
+            (app.csv_header(&ids), row, signals.iter().map(|s| format!("{} {}", s.name, s.comment)).collect::<Vec<_>>(), values, json(app.stream_json()), json(app.remote_state_json()), app.settings_text())
+        };
+        let de = files(&app);
+        app.lang = LangChoice::En;
+        app.use_language();
+        app.lang = LangChoice::Auto;
+        assert_eq!(app.history.series.iter().find(|s| s.key == KEY_CENTER).map(|s| s.name.as_str()).unwrap_or("Center"), "Center");
+        let en = files(&app);
+        assert_eq!(de, en);
+        // the window itself changes
+        assert_eq!(Status::Lost.text(), "Camera disconnected");
+        assert_eq!(limit_text(Some(Metric::Avg), true, "5.0 °C"), "Avg above 5.0 °C");
+        assert_eq!(fmt_num(1.26, 1), "1.3");
+        lang::set(lang::Lang::De);
+        assert_eq!(limit_text(Some(Metric::Avg), true, "5,0 °C"), "Mittel über 5,0 °C");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -5,15 +5,19 @@
 //! it reads the video-streaming descriptors, negotiates the format with the standard UVC
 //! probe/commit requests and receives frames over isochronous transfers.
 //!
-//! The module is self-contained (no `crate::` imports) so a small test program can reuse it.
+//! Apart from the texts the module uses nothing else of the program.
 
 #![allow(dead_code)]
 
+use crate::lang::{tr, trf, txt};
 use libusb1_sys as ffi;
 use libusb1_sys::constants::*;
 use rusb::{Device, DeviceHandle, GlobalContext, UsbContext};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant};
+
+/// Error of a camera that was unplugged.
+pub const LOST: &str = txt("Kamera getrennt");
 
 const VS_CLASS: u8 = 0x0e;
 const VS_SUBCLASS_STREAMING: u8 = 0x02;
@@ -266,16 +270,16 @@ impl UsbCam {
         let dev = devices
             .iter()
             .find(|d| d.bus_number() == bus && d.address() == address)
-            .ok_or("Kamera nicht mehr gefunden (abgesteckt?)")?;
-        let info = describe(&dev).ok_or("kein Videoanschluss gefunden")?;
-        let frame = info.thermal_frame().cloned().ok_or("kein passendes Bildformat")?;
-        let handle = dev.open().map_err(|e| format!("USB öffnen: {e} – läuft noch ein anderes Kameraprogramm?"))?;
+            .ok_or(tr("Kamera nicht mehr gefunden (abgesteckt?)"))?;
+        let info = describe(&dev).ok_or(tr("kein Videoanschluss gefunden"))?;
+        let frame = info.thermal_frame().cloned().ok_or(tr("kein passendes Bildformat"))?;
+        let handle = dev.open().map_err(|e| trf!("USB öffnen: {e} – läuft noch ein anderes Kameraprogramm?", e = e))?;
         let iface = info.iface;
         // The control interface is optional for streaming; claim it if we can.
         let _ = handle.claim_interface(0);
         handle
             .claim_interface(iface)
-            .map_err(|e| format!("USB-Schnittstelle belegt: {e} – läuft noch ein anderes Kameraprogramm?"))?;
+            .map_err(|e| trf!("USB-Schnittstelle belegt: {e} – läuft noch ein anderes Kameraprogramm?", e = e))?;
         let _ = handle.set_alternate_setting(iface, 0);
 
         // UVC probe / commit
@@ -287,17 +291,17 @@ impl UsbCam {
         let w_index = iface as u16;
         handle
             .write_control(0x21, 0x01, 0x0100, w_index, &probe, TIMEOUT)
-            .map_err(|e| format!("Formatabfrage (probe): {e}"))?;
+            .map_err(|e| trf!("Formatabfrage (probe): {e}", e = e))?;
         let mut cur = [0u8; 26];
         let n = handle
             .read_control(0xA1, 0x81, 0x0100, w_index, &mut cur, TIMEOUT)
-            .map_err(|e| format!("Formatabfrage (get): {e}"))?;
+            .map_err(|e| trf!("Formatabfrage (get): {e}", e = e))?;
         if n < 26 {
             cur = probe;
         }
         handle
             .write_control(0x21, 0x01, 0x0200, w_index, &cur, TIMEOUT)
-            .map_err(|e| format!("Format bestätigen (commit): {e}"))?;
+            .map_err(|e| trf!("Format bestätigen (commit): {e}", e = e))?;
         let mut frame_size = u32::from_le_bytes([cur[18], cur[19], cur[20], cur[21]]) as usize;
         let expected = frame.width as usize * frame.height as usize * 2;
         if frame_size == 0 || frame_size > expected * 2 {
@@ -321,7 +325,7 @@ impl UsbCam {
             }
         }
         if alts.is_empty() {
-            return Err("Kamera bietet keinen isochronen Bildkanal".into());
+            return Err(tr("Kamera bietet keinen isochronen Bildkanal").into());
         }
         alts.sort_by_key(|a| a.2);
         let (alt, ep, psize) = alts
@@ -331,7 +335,7 @@ impl UsbCam {
             .unwrap_or(*alts.last().unwrap());
         handle
             .set_alternate_setting(iface, alt)
-            .map_err(|e| format!("Bildkanal einschalten: {e}"))?;
+            .map_err(|e| trf!("Bildkanal einschalten: {e}", e = e))?;
 
         let (tx, rx) = sync_channel(3);
         let state = Box::new(StreamState {
@@ -370,7 +374,7 @@ impl UsbCam {
             unsafe {
                 let t = ffi::libusb_alloc_transfer(PACKETS_PER_TRANSFER as i32);
                 if t.is_null() {
-                    return Err("Speicher für USB-Übertragung fehlt".into());
+                    return Err(tr("Speicher für USB-Übertragung fehlt").into());
                 }
                 ffi::libusb_fill_iso_transfer(
                     t,
@@ -390,7 +394,7 @@ impl UsbCam {
                 if r != 0 {
                     let msg = rusb_error_text(r);
                     self.stop();
-                    return Err(format!("Bildübertragung starten: {msg}"));
+                    return Err(trf!("Bildübertragung starten: {msg}", msg = msg));
                 }
                 self.state.in_flight += 1;
             }
@@ -419,16 +423,13 @@ impl UsbCam {
                 return Ok(f);
             }
             if self.state.lost {
-                return Err("Kamera getrennt".into());
+                return Err(LOST.into());
             }
             if !self.streaming || self.state.in_flight == 0 {
-                return Err("Bildübertragung steht".into());
+                return Err(tr("Bildübertragung steht").into());
             }
             if t0.elapsed() > Duration::from_millis(1500) {
-                return Err(format!(
-                    "keine Bilder ({} gut, {} unvollständig)",
-                    self.state.good, self.state.bad
-                ));
+                return Err(trf!("keine Bilder ({good} gut, {bad} unvollständig)", good = self.state.good, bad = self.state.bad));
             }
             self.pump(Duration::from_millis(50));
         }
@@ -494,12 +495,12 @@ impl Drop for UsbCam {
 
 fn rusb_error_text(code: i32) -> String {
     match code {
-        LIBUSB_ERROR_IO => "Ein-/Ausgabefehler".into(),
-        LIBUSB_ERROR_ACCESS => "kein Zugriff".into(),
-        LIBUSB_ERROR_NO_DEVICE => "Gerät getrennt".into(),
-        LIBUSB_ERROR_BUSY => "Gerät belegt".into(),
-        LIBUSB_ERROR_NOT_SUPPORTED => "nicht unterstützt".into(),
-        _ => format!("Fehler {code}"),
+        LIBUSB_ERROR_IO => tr("Ein-/Ausgabefehler").into(),
+        LIBUSB_ERROR_ACCESS => tr("kein Zugriff").into(),
+        LIBUSB_ERROR_NO_DEVICE => tr("Gerät getrennt").into(),
+        LIBUSB_ERROR_BUSY => tr("Gerät belegt").into(),
+        LIBUSB_ERROR_NOT_SUPPORTED => tr("nicht unterstützt").into(),
+        _ => trf!("Fehler {code}", code = code),
     }
 }
 

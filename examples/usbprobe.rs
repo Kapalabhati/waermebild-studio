@@ -1,4 +1,13 @@
 //! Test program: open the first direct-USB thermal camera and grab a few frames.
+/// Texts as they are in the code, without translation.
+mod lang {
+    macro_rules! trf {
+        ($de:literal $(, $name:ident = $value:expr)* $(,)?) => { format!($de, $($name = $value),*) };
+    }
+    pub(crate) use trf;
+    pub const fn txt(de: &'static str) -> &'static str { de }
+    pub fn tr(de: &'static str) -> &'static str { de }
+}
 #[path = "../src/usbcam.rs"]
 mod usbcam;
 

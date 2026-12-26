@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.7.1. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**63 Funktionen: 60 vorhanden, 3 teilweise, 0 offen.**
+**66 Funktionen: 63 vorhanden, 3 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -113,3 +113,16 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Kurzhinweise an Schaltflächen und im Bild | Vorhanden | |
 | Tastenkürzel | Vorhanden | Übersicht mit F1 |
 | Hilfe im Programm | Vorhanden | F1 oder ❓ |
+| Sprache Deutsch oder Englisch | Vorhanden | ab der Version nach 0.7.1; Reiter „Bild“ → Oberfläche; `lang.rs` |
+| Design hell, dunkel oder wie das System | Vorhanden | ab der Version nach 0.7.1; Reiter „Bild“ → Oberfläche; `theme.rs` |
+| Anordnung für kleine Fenster | Vorhanden | ab der Version nach 0.7.1; bis 980 × 600 |
+
+## Ideen für später
+
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 22 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md). Vorn liegen:
+
+- Emissionsgrad aus bekannter Temperatur berechnen (I-01)
+- Aufzeichnung bei Alarm mit Vorlauf (I-07)
+- Bild vergrößern (I-15)
+- Farbbereich an der Farbskala ziehen (I-02)
+- Taupunkt anzeigen (I-08)

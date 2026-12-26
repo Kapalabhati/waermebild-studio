@@ -5,7 +5,10 @@ Wärmebild-Studio ist ein Desktop-Programm für Windows, das kleine USB-Wärmebi
 (256 × 192 Pixel) in ein vollwertiges Messwerkzeug verwandelt: Live-Bild mit bis zu 16
 Messpunkten, -linien und -bereichen, Alarmgrenzen, Temperaturverlauf, Foto-, Intervall- und
 Videoaufnahme, Rohdaten für die spätere Neuberechnung, Netzwerk-Stream mit Fernsteuerung und
-Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
+Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch, ab der Version nach 0.7.1 auch auf Englisch
+und mit hellem Design.
+
+📖 [Handbuch](docs/HANDBUCH.md) · [User manual in English](docs/MANUAL.md)
 
 ![Wärmebild-Studio – Live-Bild mit Messwerkzeugen, Farbskala, Messwerten und Temperaturverlauf](docs/images/hauptfenster.png)
 
@@ -38,6 +41,7 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 | **Auswerten** | Aufnahmen und Serien öffnen, mit neuen Einstellungen neu berechnen, vergleichen, als Video oder Messbericht ausgeben |
 | **Schnittstellen** | Webserver mit MJPEG-Stream, JSON und Fernsteuerung · CAN-Bus (PEAK PCAN-USB) mit DBC-Export |
 | **Einheiten** | °C, °F, K |
+| **Oberfläche** | Deutsch oder Englisch, hell oder dunkel (Reiter „Bild“ → Oberfläche), auch für kleine Fenster ab 980 × 600; ab der Version nach 0.7.1 |
 | **Plattform** | Windows 10/11, eine `.exe` ohne Installation |
 | **Technik** | Rust 2021, egui/eframe 0.37, nokhwa (Windows-Kamera), rusb/libusb (USB direkt) |
 
@@ -139,9 +143,11 @@ Ausgabe der Messwerte auf den CAN-Bus. Die Oberfläche ist auf Deutsch.
 
 | Dokument | Inhalt |
 |---|---|
-| [docs/HANDBUCH.md](docs/HANDBUCH.md) | Bedienungsanleitung mit allen Funktionen |
+| [docs/HANDBUCH.md](docs/HANDBUCH.md) | Ausführliche Bedienungsanleitung, auch zum richtigen Messen (Emissionsgrad, Spiegelungen, Abstand) |
+| [docs/MANUAL.md](docs/MANUAL.md) | Dieselbe Anleitung auf Englisch |
 | [FUNKTIONSUMFANG.md](FUNKTIONSUMFANG.md) | Alle Funktionen mit Stand |
 | [ABLAUFPLAN.md](ABLAUFPLAN.md) | Was als Nächstes geplant ist |
+| [docs/IDEEN.md](docs/IDEEN.md) | Ideen für später mit Nutzen und Aufwand |
 | [docs/SBOM.md](docs/SBOM.md) | Software-Stückliste (Bibliotheken und Lizenzen) |
 | [sbom.cdx.json](sbom.cdx.json) | SBOM maschinenlesbar (CycloneDX 1.5) |
 
@@ -196,7 +202,7 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 
 ```
 src/
-├── main.rs       Programmstart, Kommandozeile (--screenshot)
+├── main.rs       Programmstart, Kommandozeile (--screenshot, --size, --lang, --theme)
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
 ├── app/          alarm (Alarme), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), export (Video/Bilder),
 │                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)
@@ -208,6 +214,8 @@ src/
 ├── record.rs     Foto, Video (AVI/MJPEG), Rohdaten, CSV, Protokoll
 ├── recovery.rs   Aufnahmen nach einem Absturz vervollständigen
 ├── settings.rs   Einstellungsdatei
+├── lang.rs       Sprache der Oberfläche, englische Texte in lang/en.rs
+├── theme.rs      Farben für helles und dunkles Design
 ├── stream.rs     Webserver: Live-Seite, MJPEG, JSON, Fernsteuerung
 ├── control.html  Fernsteuerungs-Seite
 ├── can.rs        CAN-Ausgabe über PCAN-Basic, DBC-Export

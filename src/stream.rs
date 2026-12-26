@@ -10,6 +10,7 @@
 //! Uses only the standard library: one thread accepts connections, every client gets
 //! its own thread that waits for new pictures.
 
+use crate::lang::{self, trf, txt};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -72,7 +73,7 @@ impl StreamServer {
         let ip = if network { IpAddr::V4(Ipv4Addr::UNSPECIFIED) } else { IpAddr::V4(Ipv4Addr::LOCALHOST) };
         let listener = TcpListener::bind(SocketAddr::new(ip, port)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AddrInUse {
-                format!("Port {port} ist schon belegt – bitte einen anderen wählen")
+                trf!("Port {port} ist schon belegt – bitte einen anderen wählen", port = port)
             } else {
                 e.to_string()
             }
@@ -217,8 +218,8 @@ fn handle(mut sock: TcpStream, sh: &Shared) -> std::io::Result<()> {
     let text = "text/plain; charset=utf-8";
     let json = "application/json; charset=utf-8";
     match (method, path.as_str()) {
-        ("GET", "/") | ("GET", "/index.html") => respond(&mut sock, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
-        ("GET", "/steuerung") => respond(&mut sock, "200 OK", "text/html; charset=utf-8", CONTROL_PAGE.as_bytes()),
+        ("GET", "/") | ("GET", "/index.html") => respond(&mut sock, "200 OK", "text/html; charset=utf-8", web_page(PAGE).as_bytes()),
+        ("GET", "/steuerung") => respond(&mut sock, "200 OK", "text/html; charset=utf-8", web_page(CONTROL_PAGE).as_bytes()),
         ("GET", "/werte.json") => {
             let j = sh.latest.lock().unwrap().json.clone();
             let body: &[u8] = if j.is_empty() { b"{}" } else { j.as_bytes() };
@@ -436,6 +437,159 @@ pub fn json_num(v: f32) -> String {
 
 const CONTROL_PAGE: &str = include_str!("control.html");
 
+/// Fills in what both pages have in common: the script that follows the language of the
+/// browser, with the English texts. The pages themselves and all values stay German.
+fn web_page(page: &str) -> String {
+    let kinds = [txt("Punkt"), txt("Bereich"), txt("Linie"), txt("Kreis"), txt("Polygon"), txt("Differenz")];
+    let palettes = lang::neutral(|| crate::thermal::Palette::ALL.map(|p| p.name()));
+    let materials = crate::thermal::MATERIALS.iter().map(|m| m.0);
+    let keys = WEB_TEXTS.iter().copied().chain(kinds).chain(palettes).chain(materials);
+    let texts: Vec<String> = keys.filter_map(|k| Some(format!("{}:{}", json_str(k), json_str(lang::english(k)?)))).collect();
+    page.replacen("/*WEB*/", &WEB_SCRIPT.replacen("/*EN*/", &texts.join(","), 1), 1)
+}
+
+/// German texts of the two pages that differ in English.
+const WEB_TEXTS: &[&str] = &[
+    txt("Mittel|Stärke"),
+    txt("Ø"),
+    txt("Wärmebild-Studio Steuerung"),
+    txt("Wärmebild-Studio · Steuerung"),
+    txt("verbinde …"),
+    txt("Nur ansehen"),
+    txt("Abmelden"),
+    txt("Anmelden"),
+    txt("Für die Steuerung bitte das Passwort eingeben, das im Programm unter „Aufnahme → Netzwerk-Stream“ festgelegt ist."),
+    txt("👆 Ansehen"),
+    txt("+ Punkt"),
+    txt("⬜ Bereich"),
+    txt("◯ Kreis"),
+    txt("╱ Linie"),
+    txt("📷 Foto"),
+    txt("⏱ Intervall"),
+    txt("⏸ Standbild"),
+    txt("Messwerte"),
+    txt("Bild"),
+    txt("Emission"),
+    txt("Aufnahme"),
+    txt("Bildmitte"),
+    txt("Mittelwert"),
+    txt("Messwerkzeuge"),
+    txt("🗑 alle"),
+    txt("Ereignisse"),
+    txt("Farbpalette"),
+    txt("Temperaturbereich"),
+    txt("Automatisch"),
+    txt("Fest"),
+    txt("von"),
+    txt("bis"),
+    txt("Aktuellen Bereich übernehmen"),
+    txt("Isotherme"),
+    txt("alles über"),
+    txt("alles unter"),
+    txt("zwischen"),
+    txt("ab"),
+    txt("Markierungen"),
+    txt("Mitte"),
+    txt("Darstellung"),
+    txt("weich zeichnen"),
+    txt("Rauschfilter"),
+    txt("Aus"),
+    txt("Leicht"),
+    txt("Mittel"),
+    txt("Stark"),
+    txt("Drehung"),
+    txt("horizontal spiegeln"),
+    txt("vertikal spiegeln"),
+    txt("Einheit"),
+    txt("Emissionsgrad ε"),
+    txt("Umgebung"),
+    txt("Reflektierte Temperatur (°C)"),
+    txt("Lufttemperatur (°C)"),
+    txt("Entfernung (m)"),
+    txt("Luftfeuchte (%)"),
+    txt("Korrektur (°C)"),
+    txt("Zurücksetzen (ε 0,95 · 22 °C · 1 m)"),
+    txt("Aufnahmen werden im Programm auf dem PC gespeichert."),
+    txt("Größe"),
+    txt("Foto aufnehmen"),
+    txt("⏱ Intervall-Fotos"),
+    txt("alle"),
+    txt("s · Anzahl"),
+    txt("Intervall starten"),
+    txt("Video starten"),
+    txt("💾 Rohdaten"),
+    txt("Rohdaten aufzeichnen"),
+    txt("📝 Temperatur-Protokoll"),
+    txt("Protokoll starten"),
+    txt("Passwort"),
+    txt("Klick ins Bild setzt einen Messpunkt"),
+    txt("Im Bild ziehen"),
+    txt("Vom Mittelpunkt aus ziehen"),
+    txt("Foto im Programm speichern"),
+    txt("Bild anhalten"),
+    txt("Live-Wärmebild"),
+    txt("Alle Messwerkzeuge löschen"),
+    txt("Ins Bild klicken"),
+    txt("Alle Messwerkzeuge löschen?"),
+    txt("Pixel"),
+    txt("Material wählen …"),
+    txt("Video beenden"),
+    txt("⏹ Intervall ({n})"),
+    txt("Intervall stoppen (Fotos: {n})"),
+    txt("Rohdaten-Aufzeichnung beenden"),
+    txt("Protokoll beenden"),
+    txt("Anzeige/Verlauf:"),
+    txt("Löschen"),
+    txt("im Verlauf"),
+    txt("über"),
+    txt("unter"),
+    txt("Die Fernsteuerung ist im Programm nicht freigegeben. Dort unter „Aufnahme → Netzwerk-Stream“ ein Passwort setzen."),
+    txt("verbunden"),
+    txt("keine Verbindung"),
+    txt("Einzelbild speichern"),
+    txt("Werte (JSON)"),
+    txt("Stream für VLC/OBS:"),
+    txt("Steuerung (mit Passwort)"),
+    txt("Serie aus {n} Dateien"),
+    txt("{n} CSV-Tabellen"),
+    txt("Datei: {name}"),
+    txt("{product} (USB direkt)"),
+    txt("Fernsteuerung ist im Programm nicht freigegeben"),
+    txt("Passwort falsch"),
+    txt("bitte anmelden"),
+    txt("keine Quelle"),
+    txt("Anmeldung fehlgeschlagen"),
+    txt("Wert"),
+    txt("Wärmebildkamera (USB direkt)"),
+    txt("USB-Kamera (USB direkt)"),
+];
+
+const WEB_SCRIPT: &str = r##"const EN = {/*EN*/};
+const english = !(navigator.language || "en").toLowerCase().startsWith("de");
+const t = s => english ? EN[s] || s : s;
+const num = (v, d) => english ? v.toFixed(d) : v.toFixed(d).replace(".", ",");
+const numbers = s => english ? s.replace(/(\d),(\d)/g, "$1.$2") : s;
+const when = s => english ? s.replace(/^(\d\d)\.(\d\d)\.(\d{4})/, "$3-$2-$1") : s;
+const alarm = s => numbers(["Mittel", "über", "unter"].reduce((a, w) => a.replaceAll(w + " ", t(w) + " "), s));
+function source(s) {
+  if (!english) return s;
+  s = s.replace(/^Datei: Serie aus (\d+) Dateien$/, (_, n) => "Datei: " + t("Serie aus {n} Dateien").replace("{n}", n));
+  s = s.replace(/^Datei: (\d+) CSV-Tabellen$/, (_, n) => "Datei: " + t("{n} CSV-Tabellen").replace("{n}", n));
+  s = s.replace(/^Datei: (.*)$/, (_, n) => t("Datei: {name}").replace("{name}", () => n));
+  s = s.replace(/^Live: (.*) \(USB direkt\)$/, (m, p) => "Live: " + (EN[p + " (USB direkt)"] || t("{product} (USB direkt)").replace("{product}", () => p)));
+  return t(s);
+}
+if (english) {
+  document.documentElement.lang = "en";
+  const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n.nodeType === 3) {
+      if (!["SCRIPT", "STYLE"].includes(n.parentNode.nodeName)) n.data = n.data.replace(/\S(.*\S)?/s, x => t(n.parentNode.dataset.t || x));
+    } else for (const a of ["title", "placeholder", "alt"]) if (n.hasAttribute(a)) n.setAttribute(a, t(n.getAttribute(a)));
+  }
+}
+"##;
+
 const PAGE: &str = r##"<!doctype html>
 <html lang="de">
 <head>
@@ -443,13 +597,14 @@ const PAGE: &str = r##"<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wärmebild-Studio Live</title>
 <style>
-  :root { color-scheme: dark; --bg:#15171c; --card:#24282f; --muted:#969caa; --hot:#ff5440; --cold:#46a0ff; --accent:#ff8a1f; }
+  :root { color-scheme: dark light; --bg:#15171c; --panel:#1c1f26; --card:#24282f; --line:#4a505e; --bar:#111318; --field:#24282f; --fg:#eee; --muted:#a0a6b4; --hot:#ff7462; --cold:#60acff; --ok:#50dc78; --accent:#ff8a1f; --fill:#ff8a1f; --rec:#d62828; }
+  @media (prefers-color-scheme: light) { :root { --bg:#e0e3e9; --panel:#f6f7f9; --card:#e7eaef; --line:#a8aeba; --bar:#e9ebf0; --field:#fff; --fg:#2d313a; --muted:#545a68; --hot:#b2200e; --cold:#0854b0; --ok:#0e682e; --accent:#964400; } }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: #eee; font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #111318; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bar); }
   header h1 { font-size: 18px; margin: 0; font-weight: 600; }
   #state { margin-left: auto; color: var(--muted); font-size: 13px; }
-  #state.ok::before { content: "● "; color: #50dc78; }
+  #state.ok::before { content: "● "; color: var(--ok); }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px; }
   @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
   .view { background: #0c0d10; border-radius: 8px; overflow: hidden; display: flex; justify-content: center; }
@@ -459,7 +614,7 @@ const PAGE: &str = r##"<!doctype html>
   .lbl { color: var(--muted); font-size: 12px; }
   .big { font-size: 22px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; }
-  td { padding: 4px 0; border-bottom: 1px solid #333842; }
+  td { padding: 4px 0; border-bottom: 1px solid var(--line); }
   td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
   a { color: var(--accent); }
@@ -487,9 +642,10 @@ const PAGE: &str = r##"<!doctype html>
   </div>
 </main>
 <script>
+/*WEB*/
   const $ = id => document.getElementById(id);
   $("surl").textContent = location.origin + "/stream.mjpg";
-  const fmt = (v, u) => v === null || v === undefined ? "–" : v.toFixed(1).replace(".", ",") + " " + u;
+  const fmt = (v, u) => v === null || v === undefined ? "–" : num(v, 1) + " " + u;
   async function tick() {
     try {
       const r = await fetch("werte.json", { cache: "no-store" });
@@ -499,18 +655,18 @@ const PAGE: &str = r##"<!doctype html>
       $("max").textContent = fmt(d.max, u); $("min").textContent = fmt(d.min, u);
       $("mitte").textContent = fmt(d.mitte, u); $("mittel").textContent = fmt(d.mittel, u);
       $("tools").innerHTML = "";
-      for (const t of d.werkzeuge) {
+      for (const w of d.werkzeuge) {
         const tr = document.createElement("tr");
         const a = document.createElement("td"), b = document.createElement("td");
-        const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = t.farbe;
-        a.append(sw, document.createTextNode(t.name));
-        b.textContent = Object.entries(t.werte).map(([k, v]) => (Object.keys(t.werte).length > 1 ? k + " " : "") + (t.art === "Differenz" && v > 0 ? "+" : "") + fmt(v, t.einheit || u)).join(" · ");
-        if (t.alarm) { b.style.color = "var(--hot)"; b.append(document.createElement("br"), document.createTextNode("⚠ " + t.alarm_text)); }
+        const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = w.farbe;
+        a.append(sw, document.createTextNode(w.name));
+        b.textContent = Object.entries(w.werte).map(([k, v]) => (Object.keys(w.werte).length > 1 ? t(k) + " " : "") + (w.art === "Differenz" && v > 0 ? "+" : "") + fmt(v, w.einheit || u)).join(" · ");
+        if (w.alarm) { b.style.color = "var(--hot)"; b.append(document.createElement("br"), document.createTextNode("⚠ " + alarm(w.alarm_text))); }
         tr.append(a, b); $("tools").append(tr);
       }
-      $("info").textContent = d.zeit + " · ε " + d.emission.toFixed(2).replace(".", ",") + " · " + d.quelle;
-      $("state").textContent = "verbunden"; $("state").className = "ok";
-    } catch (e) { $("state").textContent = "keine Verbindung"; $("state").className = ""; }
+      $("info").textContent = when(d.zeit) + " · ε " + num(d.emission, 2) + " · " + source(d.quelle);
+      $("state").textContent = t("verbunden"); $("state").className = "ok";
+    } catch (e) { $("state").textContent = t("keine Verbindung"); $("state").className = ""; }
   }
   tick(); setInterval(tick, 1000);
   $("live").addEventListener("error", () => setTimeout(() => { $("live").src = "stream.mjpg?" + Date.now(); }, 2000));

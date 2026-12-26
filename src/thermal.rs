@@ -1,5 +1,7 @@
 //! Temperature maths: raw sensor values, emissivity correction, palettes and statistics.
 
+use crate::lang::{decimal, tr, txt};
+
 use eframe::egui::Color32;
 
 /// Sensor size of the supported cameras (thermal part of the 256x384 USB frame).
@@ -202,7 +204,7 @@ pub fn fmt_num(v: f32, decimals: usize) -> String {
     if !v.is_finite() {
         return "–".into();
     }
-    format!("{:.*}", decimals, v).replace('.', ",")
+    decimal(format!("{:.*}", decimals, v))
 }
 
 pub fn fmt_t(c: f32, unit: TempUnit) -> String {
@@ -251,14 +253,14 @@ impl Palette {
 
     pub fn name(&self) -> &'static str {
         match self {
-            Palette::Iron => "Eisen",
-            Palette::Rainbow => "Regenbogen",
-            Palette::WhiteHot => "Weiß = heiß",
-            Palette::BlackHot => "Schwarz = heiß",
-            Palette::Lava => "Lava",
-            Palette::Arctic => "Arktis",
-            Palette::HighContrast => "Hoher Kontrast",
-            Palette::Medical => "Medizin",
+            Palette::Iron => tr("Eisen"),
+            Palette::Rainbow => tr("Regenbogen"),
+            Palette::WhiteHot => tr("Weiß = heiß"),
+            Palette::BlackHot => tr("Schwarz = heiß"),
+            Palette::Lava => tr("Lava"),
+            Palette::Arctic => tr("Arktis"),
+            Palette::HighContrast => tr("Hoher Kontrast"),
+            Palette::Medical => tr("Medizin"),
         }
     }
 
@@ -438,31 +440,31 @@ pub fn line_pixels(x0: f32, y0: f32, x1: f32, y1: f32, w: usize, h: usize) -> Ve
 
 /// Material presets for the emissivity setting.
 pub const MATERIALS: &[(&str, f32)] = &[
-    ("Menschliche Haut", 0.98),
-    ("Wasser", 0.96),
-    ("Lack, matt schwarz", 0.97),
-    ("Lack, hell", 0.90),
-    ("Holz", 0.90),
-    ("Beton", 0.92),
-    ("Ziegel", 0.93),
-    ("Putz", 0.91),
-    ("Papier", 0.93),
-    ("Kunststoff", 0.91),
-    ("Gummi", 0.95),
-    ("Glas", 0.92),
-    ("Keramik / Fliese", 0.92),
-    ("Textil", 0.90),
-    ("Erde / Boden", 0.93),
-    ("Isolierband", 0.95),
-    ("Kreide", 0.95),
-    ("Kreidespray", 0.95),
-    ("Stahl, oxidiert", 0.79),
-    ("Gusseisen, oxidiert", 0.64),
-    ("Kupfer, oxidiert", 0.65),
-    ("Aluminium, eloxiert", 0.77),
-    ("Aluminium, oxidiert", 0.30),
-    ("Edelstahl", 0.16),
-    ("Aluminium, poliert", 0.05),
+    (txt("Menschliche Haut"), 0.98),
+    (txt("Wasser"), 0.96),
+    (txt("Lack, matt schwarz"), 0.97),
+    (txt("Lack, hell"), 0.90),
+    (txt("Holz"), 0.90),
+    (txt("Beton"), 0.92),
+    (txt("Ziegel"), 0.93),
+    (txt("Putz"), 0.91),
+    (txt("Papier"), 0.93),
+    (txt("Kunststoff"), 0.91),
+    (txt("Gummi"), 0.95),
+    (txt("Glas"), 0.92),
+    (txt("Keramik / Fliese"), 0.92),
+    (txt("Textil"), 0.90),
+    (txt("Erde / Boden"), 0.93),
+    (txt("Isolierband"), 0.95),
+    (txt("Kreide"), 0.95),
+    (txt("Kreidespray"), 0.95),
+    (txt("Stahl, oxidiert"), 0.79),
+    (txt("Gusseisen, oxidiert"), 0.64),
+    (txt("Kupfer, oxidiert"), 0.65),
+    (txt("Aluminium, eloxiert"), 0.77),
+    (txt("Aluminium, oxidiert"), 0.30),
+    (txt("Edelstahl"), 0.16),
+    (txt("Aluminium, poliert"), 0.05),
 ];
 
 #[cfg(test)]

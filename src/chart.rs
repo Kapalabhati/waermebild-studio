@@ -1,5 +1,7 @@
 //! Temperature history: stored samples and the time chart.
 
+use crate::lang::{decimal, tr};
+use crate::theme::{self, colors, readable};
 use crate::thermal::{fmt_num, TempUnit};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -151,7 +153,7 @@ pub fn fmt_time(secs: f64, span: f64) -> String {
     if h > 0.0 {
         format!("{}:{:02}:{:02}", h as u64, m as u64, sec as u64)
     } else if span < 20.0 {
-        format!("{}:{:04.1}", m as u64, sec)
+        decimal(format!("{}:{:04.1}", m as u64, sec))
     } else {
         format!("{}:{:02}", m as u64, sec as u64)
     }
@@ -262,7 +264,7 @@ pub fn draw_chart(
     let mut action = ChartAction::default();
     let (resp, painter) = ui.allocate_painter(Vec2::new(size.x, size.y.max(80.0)), Sense::click_and_drag());
     let full = resp.rect;
-    painter.rect_filled(full, 4.0, Color32::from_rgb(18, 20, 26));
+    painter.rect_filled(full, 4.0, colors().plot);
     let right_scale = hist.series.iter().any(|s| s.at_right());
     let plot = Rect::from_min_max(full.min + Vec2::new(52.0, 8.0), full.max - Vec2::new(if right_scale { 48.0 } else { 12.0 }, 22.0));
     if plot.width() < 40.0 || plot.height() < 20.0 {
@@ -276,8 +278,8 @@ pub fn draw_chart(
     let x_at = |t: f64| plot.left() + ((t - t_min) / (t_max - t_min).max(1e-6)) as f32 * plot.width();
     let y_at = |v: f64, r: (f64, f64)| plot.bottom() - ((v - r.0) / (r.1 - r.0).max(1e-6)) as f32 * plot.height();
     let scale_of = |s: &Series| diffs.filter(|_| s.diff).unwrap_or(temps);
-    let grid = Stroke::new(1.0, Color32::from_rgb(40, 44, 54));
-    let label_c = Color32::from_rgb(150, 155, 170);
+    let grid = Stroke::new(1.0, colors().grid);
+    let label_c = colors().muted;
     let font = FontId::proportional(11.0);
     // horizontal grid
     let count = (plot.height() / 32.0).max(2.0) as f64;
@@ -317,31 +319,32 @@ pub fn draw_chart(
         }
         tx += xs;
     }
-    painter.rect_stroke(plot, 0.0, Stroke::new(1.0, Color32::from_rgb(60, 64, 76)), StrokeKind::Inside);
+    painter.rect_stroke(plot, 0.0, Stroke::new(1.0, colors().border), StrokeKind::Inside);
     // series
     let clip = painter.with_clip_rect(plot);
     for s in hist.series.iter().filter(|s| s.shown()) {
         let mut pts: Vec<Pos2> = Vec::new();
         let scale = scale_of(s);
+        let line = Stroke::new(1.6, readable(s.color, theme::LINE));
         for i in visible_points(&hist.times, &s.values, t_min, t_max, plot.width() as usize) {
             let v = s.values[i];
             if v.is_finite() {
                 pts.push(Pos2::new(x_at(hist.times[i]), y_at(s.conv(unit, v) as f64, scale)));
             } else if pts.len() > 1 {
-                clip.line(std::mem::take(&mut pts), Stroke::new(1.6, s.color));
+                clip.line(std::mem::take(&mut pts), line);
             } else {
                 pts.clear();
             }
         }
         if pts.len() > 1 {
-            clip.line(pts, Stroke::new(1.6, s.color));
+            clip.line(pts, line);
         }
     }
     // marker of the picture shown
     if let Some(c) = cursor {
         let x = x_at(c);
         if x >= plot.left() - 1.0 && x <= plot.right() + 1.0 {
-            painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(2.0, Color32::from_rgb(255, 138, 31)));
+            painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(2.0, colors().accent));
         }
     }
     let time_at = |x: f32| t_min + ((x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64 * (t_max - t_min);
@@ -367,12 +370,12 @@ pub fn draw_chart(
             let idx = hist.times.partition_point(|x| *x < t).min(hist.times.len() - 1);
             let tt = hist.times[idx];
             let px = x_at(tt);
-            painter.line_segment([Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())], Stroke::new(1.0, Color32::from_white_alpha(90)));
+            painter.line_segment([Pos2::new(px, plot.top()), Pos2::new(px, plot.bottom())], Stroke::new(1.0, colors().muted));
             let mut lines = vec![format!("t = {}", fmt_time(tt - start_label, 1000.0))];
             for s in hist.series.iter().filter(|s| s.shown()) {
                 if let Some(v) = s.values.get(idx) {
                     if v.is_finite() {
-                        clip.circle_filled(Pos2::new(px, y_at(s.conv(unit, *v) as f64, scale_of(s))), 3.0, s.color);
+                        clip.circle_filled(Pos2::new(px, y_at(s.conv(unit, *v) as f64, scale_of(s))), 3.0, readable(s.color, theme::LINE));
                         lines.push(format!("{}: {} {}", s.name, fmt_num(s.conv(unit, *v), 1), s.unit(unit)));
                     }
                 }
@@ -391,7 +394,7 @@ pub fn draw_chart(
         }
     }
     if hist.times.is_empty() {
-        painter.text(plot.center(), Align2::CENTER_CENTER, "Noch keine Messwerte", FontId::proportional(14.0), label_c);
+        painter.text(plot.center(), Align2::CENTER_CENTER, tr("Noch keine Messwerte"), FontId::proportional(14.0), label_c);
     }
     action
 }

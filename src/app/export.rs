@@ -82,12 +82,12 @@ impl ThermoApp {
         };
         match out {
             Ok(out) => {
-                self.log(format!("Ausgabe gestartet: {} Bilder", total.div_ceil(step)));
+                self.log(trf!("Ausgabe gestartet: {frames}", frames = lang::pictures(total.div_ceil(step))));
                 self.export = Some(Export { out, next: 0, step, total, written: 0, unreadable: 0, back });
             }
             Err(e) => {
                 self.seek_playback(back);
-                self.alert(format!("Ausgabe nicht möglich: {e}"));
+                self.alert(trf!("Ausgabe nicht möglich: {e}", e = e));
             }
         }
     }
@@ -116,7 +116,7 @@ impl ThermoApp {
                 (pb.index, pb.pos_ms, pb.playing) = (x.next, t, false);
                 f
             }),
-            _ => return Err("die Aufnahme wurde geschlossen".into()),
+            _ => return Err(tr("die Aufnahme wurde geschlossen").into()),
         };
         let Ok(f) = read else {
             x.unreadable += 1;
@@ -131,13 +131,13 @@ impl ThermoApp {
             Out::Pictures(p) => p.clone(),
         };
         if x.written % 50 == 0 && free_space(&dir).is_some_and(|f| f < DISK_STOP) {
-            return Err("Datenträger fast voll".into());
+            return Err(tr("Datenträger fast voll").into());
         }
         match &mut x.out {
             Out::Video(v, _) => {
                 let img = self.render_capture(self.video_scale, true);
                 if img.dimensions() != v.size {
-                    return Err("Bildgröße geändert".into());
+                    return Err(tr("Bildgröße geändert").into());
                 }
                 v.push_wait(img)?;
             }
@@ -153,14 +153,14 @@ impl ThermoApp {
             Out::Pictures(p) => (p, Ok(())),
         };
         self.seek_playback(x.back);
-        let mut msg = format!("{} Bilder ausgegeben: {}", x.written, path.display());
+        let mut msg = trf!("{frames} ausgegeben: {path}", frames = lang::pictures(x.written), path = path.display());
         if x.unreadable > 0 {
-            msg.push_str(&format!(" ({} nicht lesbar)", x.unreadable));
+            msg.push_str(&trf!(" ({n} nicht lesbar)", n = x.unreadable));
         }
         match closed.err().or(stopped) {
             None if x.unreadable == 0 => self.log(msg),
             None => self.alert(msg),
-            Some(e) => self.alert(format!("Ausgabe abgebrochen: {e} – {msg}")),
+            Some(e) => self.alert(trf!("Ausgabe abgebrochen: {e} – {msg}", e = e, msg = msg)),
         }
     }
 
@@ -174,33 +174,34 @@ impl ThermoApp {
     pub(super) fn export_ui(&mut self, ui: &mut egui::Ui) {
         let Source::Playback(pb) = &self.source else { return };
         let (n, ms) = (pb.store.frames(), pb.store.duration_ms());
-        section(ui, "🎬 Geöffnete Aufnahme ausgeben");
+        section(ui, tr("🎬 Geöffnete Aufnahme ausgeben"));
         if let Some(x) = &self.export {
-            ui.add(egui::ProgressBar::new(x.next as f32 / x.total.max(1) as f32).text(format!("Bild {} von {}", x.next.min(x.total), x.total)));
-            if ui.button("Abbrechen").clicked() {
-                self.cancel_export("vom Benutzer");
+            ui.add(egui::ProgressBar::new(x.next as f32 / x.total.max(1) as f32).text(trf!("Bild {n} von {total}", n = x.next.min(x.total), total = x.total)));
+            if ui.button(tr("Abbrechen")).clicked() {
+                self.cancel_export(tr("vom Benutzer"));
             }
             return;
         }
         ui.horizontal(|ui| {
-            ui.label("jedes");
-            ui.add(egui::DragValue::new(&mut self.export_form.step).speed(0.1).range(1..=n.max(1)).suffix(". Bild"));
-            ui.label("Bilder/s");
+            ui.label(tr("jedes"));
+            let unit = lang::nth_picture(self.export_form.step);
+            ui.add(egui::DragValue::new(&mut self.export_form.step).speed(0.1).range(1..=n.max(1)).suffix(unit));
+            ui.label(tr("Bilder/s"));
             let auto = natural_fps(n.div_ceil(self.export_form.step.max(1)), ms);
             ui.add(egui::DragValue::new(&mut self.export_form.fps).speed(0.2).range(0.0..=60.0).custom_formatter(move |v, _| {
-                if v <= 0.0 { format!("wie aufgenommen ({})", fmt_num(auto as f32, 1)) } else { fmt_num(v as f32, 1) }
+                if v <= 0.0 { trf!("wie aufgenommen ({fps})", fps = fmt_num(auto as f32, 1)) } else { fmt_num(v as f32, 1) }
             }))
-            .on_hover_text("0 = so schnell wie aufgenommen (mindestens 1, höchstens 60)");
+            .on_hover_text(tr("0 = so schnell wie aufgenommen (mindestens 1, höchstens 60)"));
         });
         ui.horizontal(|ui| {
-            if ui.button("Als Video (.avi)").clicked() {
+            if ui.button(tr("Als Video (.avi)")).clicked() {
                 self.start_export(true);
             }
-            if ui.button("Als Einzelbilder (.png)").clicked() {
+            if ui.button(tr("Als Einzelbilder (.png)")).clicked() {
                 self.start_export(false);
             }
         });
-        ui.label(RichText::new("Mit den jetzigen Farben, Messwerkzeugen und Emissionswerten. Größe und Beschriftung wie unten bei Video und Foto; die Uhrzeit im Bild ist die der Aufnahme.").color(MUTED).small());
+        ui.label(RichText::new(tr("Mit den jetzigen Farben, Messwerkzeugen und Emissionswerten. Größe und Beschriftung wie unten bei Video und Foto; die Uhrzeit im Bild ist die der Aufnahme.")).color(colors().muted).small());
     }
 }
 

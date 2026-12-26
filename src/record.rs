@@ -1,6 +1,7 @@
 //! Saving: colour pictures (PNG), video (MJPEG-AVI), raw temperature recordings and CSV files.
 
-use crate::thermal::{fmt_num, ThermalFrame};
+use crate::lang::{self, tr, trf};
+use crate::thermal::ThermalFrame;
 use eframe::egui::Color32;
 use image::{ImageBuffer, Rgb, RgbImage};
 use std::fs::{File, OpenOptions};
@@ -36,7 +37,7 @@ fn create_new(path: &Path) -> Result<File, String> {
 /// Error text for the user; a full disk gets a clear message.
 pub fn io_text(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::StorageFull {
-        "Der Datenträger ist voll".into()
+        tr("Der Datenträger ist voll").into()
     } else {
         e.to_string()
     }
@@ -201,7 +202,7 @@ impl CsvStyle {
             return String::new();
         }
         if self.german {
-            fmt_num(v, d)
+            format!("{:.*}", d, v).replace('.', ",")
         } else {
             format!("{:.*}", d, v)
         }
@@ -355,20 +356,20 @@ impl RawReader {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let mut hdr = [0u8; RAW_HEADER as usize];
-        file.read_exact(&mut hdr).map_err(|_| "Datei zu kurz".to_string())?;
+        file.read_exact(&mut hdr).map_err(|_| tr("Datei zu kurz").to_string())?;
         if &hdr[0..8] != RAW_MAGIC {
-            return Err("keine Rohdaten-Aufnahme dieser App (.tcraw)".into());
+            return Err(tr("keine Rohdaten-Aufnahme dieser App (.tcraw)").into());
         }
         let w = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
         let h = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
         if w < 2 || h < 2 || w > MAX_SIDE || h > MAX_SIDE {
-            return Err("ungültige Bildgröße".into());
+            return Err(tr("ungültige Bildgröße").into());
         }
         let len = file.metadata().map_err(|e| e.to_string())?.len();
         let fsz = 8 + (w * h * 2) as u64;
         let frames = ((len.saturating_sub(RAW_HEADER)) / fsz) as usize;
         if frames == 0 {
-            return Err("keine Bilder in der Datei".into());
+            return Err(tr("keine Bilder in der Datei").into());
         }
         let cut_off = (len - RAW_HEADER) % fsz != 0;
         let mut r = Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off };
@@ -443,7 +444,7 @@ impl FrameStore {
         match self {
             FrameStore::File(r) => r.read(index),
             FrameStore::Memory { frames, .. } => {
-                frames.get(index.min(frames.len().saturating_sub(1))).cloned().ok_or_else(|| "leer".to_string())
+                frames.get(index.min(frames.len().saturating_sub(1))).cloned().ok_or_else(|| tr("leer").to_string())
             }
         }
     }
@@ -470,7 +471,7 @@ const MAX_CSV_BYTES: u64 = 200_000_000;
 /// Accepts ";" with decimal comma, "," with decimal point and tabs; skips text rows.
 pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_CSV_BYTES {
-        return Err("Datei zu groß für eine Temperatur-Tabelle".into());
+        return Err(tr("Datei zu groß für eine Temperatur-Tabelle").into());
     }
     // tables saved again by a spreadsheet are often not UTF-8; the numbers are readable anyway
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -500,19 +501,19 @@ pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> 
         match vals {
             Some(v) if !v.is_empty() => rows.push(v),
             _ if rows.is_empty() => continue, // header lines
-            _ => return Err(format!("Zeile {} ist keine Zahlenreihe", rows.len() + 1)),
+            _ => return Err(trf!("Zeile {n} ist keine Zahlenreihe", n = rows.len() + 1)),
         }
     }
     let h = rows.len();
     let w = rows.first().map(|r| r.len()).unwrap_or(0);
     if w < 2 || h < 2 {
-        return Err("keine Temperatur-Tabelle gefunden".into());
+        return Err(tr("keine Temperatur-Tabelle gefunden").into());
     }
     if w > MAX_SIDE || h > MAX_SIDE {
-        return Err("ungültige Bildgröße".into());
+        return Err(tr("ungültige Bildgröße").into());
     }
     if rows.iter().any(|r| r.len() != w) {
-        return Err("Zeilen sind unterschiedlich lang".into());
+        return Err(tr("Zeilen sind unterschiedlich lang").into());
     }
     Ok((w, h, rows.into_iter().flatten().collect()))
 }
@@ -558,18 +559,18 @@ fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore,
         let mut r = match RawReader::open(p) {
             Ok(r) => r,
             Err(e) => {
-                skipped.push(format!("{name} übersprungen: {e}"));
+                skipped.push(trf!("{name} übersprungen: {e}", name = name, e = e));
                 continue;
             }
         };
         if size.is_some_and(|s| s != (r.w, r.h)) {
-            skipped.push(format!("{name} übersprungen: andere Bildgröße als die übrigen Dateien"));
+            skipped.push(trf!("{name} übersprungen: andere Bildgröße als die übrigen Dateien", name = name));
             continue;
         }
         size = Some((r.w, r.h));
         bytes += (r.w * r.h * 2 * r.frames) as u64;
         if bytes > max_bytes {
-            return Err("Serie zu groß für den Arbeitsspeicher – lange Aufnahmen bitte einzeln öffnen".into());
+            return Err(tr("Serie zu groß für den Arbeitsspeicher – lange Aufnahmen bitte einzeln öffnen").into());
         }
         let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let base_ms = match (mtime, first_mtime) {
@@ -583,7 +584,7 @@ fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore,
         let base_ms = base_ms.max(if frames.is_empty() { 0.0 } else { last_t + 1.0 });
         for i in 0..r.frames {
             let Ok((t, f)) = r.read(i) else {
-                skipped.push(format!("{name}: ab Bild {} nicht lesbar", i + 1));
+                skipped.push(trf!("{name}: ab Bild {n} nicht lesbar", name = name, n = i + 1));
                 break;
             };
             last_t = base_ms + t;
@@ -592,7 +593,7 @@ fn load_series_limited(paths: &[PathBuf], max_bytes: u64) -> Result<(FrameStore,
         }
     }
     if frames.is_empty() {
-        return Err(skipped.into_iter().next().unwrap_or_else(|| "keine Bilder gefunden".into()));
+        return Err(skipped.into_iter().next().unwrap_or_else(|| tr("keine Bilder gefunden").into()));
     }
     Ok((FrameStore::Memory { frames, names }, skipped))
 }
@@ -653,9 +654,9 @@ pub fn repair_avi(path: &Path) -> Result<usize, String> {
     let mut f = OpenOptions::new().read(true).write(true).open(path).map_err(io_text)?;
     let len = f.metadata().map_err(io_text)?.len();
     let mut hdr = [0u8; AVI_HEADER as usize];
-    f.read_exact(&mut hdr).map_err(|_| "Datei zu kurz".to_string())?;
+    f.read_exact(&mut hdr).map_err(|_| tr("Datei zu kurz").to_string())?;
     if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"AVI " || &hdr[220..224] != b"movi" {
-        return Err("kein Video dieser App".into());
+        return Err(tr("kein Video dieser App").into());
     }
     let mut pos = AVI_HEADER;
     let mut index: Vec<(u32, u32)> = Vec::new();
@@ -673,7 +674,7 @@ pub fn repair_avi(path: &Path) -> Result<usize, String> {
         pos += 8 + size as u64 + (size % 2) as u64;
     }
     if index.is_empty() {
-        return Err("keine vollständigen Bilder enthalten".into());
+        return Err(tr("keine vollständigen Bilder enthalten").into());
     }
     f.set_len(pos).map_err(io_text)?;
     f.seek(SeekFrom::Start(pos)).map_err(io_text)?;
@@ -859,7 +860,7 @@ impl VideoRecorder {
                 let rescue = |avi: AviWriter, file: &Path, e: std::io::Error| -> Result<(), String> {
                     avi.abandon();
                     Err(match repair_avi(file) {
-                        Ok(n) => format!("{} – die ersten {n} Bilder von {} sind erhalten", io_text(e), file.display()),
+                        Ok(n) => trf!("{e} – die ersten {n} Bilder von {file} sind erhalten", e = io_text(e), n = n, file = file.display()),
                         Err(_) => io_text(e),
                     })
                 };
@@ -894,7 +895,7 @@ impl VideoRecorder {
                 match avi.finish(f) {
                     Ok(()) => Ok(()),
                     Err(e) => Err(match repair_avi(&current) {
-                        Ok(n) => format!("{} – {n} Bilder sind erhalten", io_text(e)),
+                        Ok(n) => trf!("{e} – {n} sind erhalten", e = io_text(e), n = lang::pictures(n)),
                         Err(_) => io_text(e),
                     }),
                 }
@@ -909,13 +910,13 @@ impl VideoRecorder {
 
     /// An error means the recording has ended (its reason is the text).
     pub fn push(&mut self, img: RgbImage) -> Result<(), String> {
-        let Some(tx) = &self.tx else { return Err("Video ist beendet".into()) };
+        let Some(tx) = &self.tx else { return Err(tr("Video ist beendet").into()) };
         match tx.try_send(img) {
             Ok(()) => self.frames += 1,
             Err(TrySendError::Full(_)) => self.dropped += 1,
             Err(TrySendError::Disconnected(_)) => {
                 self.join()?;
-                return Err("Video-Thread beendet".into());
+                return Err(tr("Video-Thread beendet").into());
             }
         }
         Ok(())
@@ -923,10 +924,10 @@ impl VideoRecorder {
 
     /// Like `push`, but waits for the encoder instead of leaving a picture out.
     pub fn push_wait(&mut self, img: RgbImage) -> Result<(), String> {
-        let Some(tx) = &self.tx else { return Err("Video ist beendet".into()) };
+        let Some(tx) = &self.tx else { return Err(tr("Video ist beendet").into()) };
         if tx.send(img).is_err() {
             self.join()?;
-            return Err("Video-Thread beendet".into());
+            return Err(tr("Video-Thread beendet").into());
         }
         self.frames += 1;
         Ok(())
@@ -935,7 +936,7 @@ impl VideoRecorder {
     fn join(&mut self) -> Result<(), String> {
         self.tx = None; // the thread ends when all waiting pictures are written
         match self.handle.take() {
-            Some(h) => h.join().map_err(|_| "Video-Thread abgestürzt".to_string())?,
+            Some(h) => h.join().map_err(|_| tr("Video-Thread abgestürzt").to_string())?,
             None => Ok(()),
         }
     }

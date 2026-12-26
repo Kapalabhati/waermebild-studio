@@ -2,9 +2,26 @@
 
 use super::*;
 
+/// What is compared with.
+#[derive(Clone)]
+pub enum Reference {
+    File(String),
+    /// remembered picture, taken at this time
+    Picture(chrono::DateTime<chrono::Local>),
+}
+
+impl std::fmt::Display for Reference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reference::File(name) => f.write_str(name),
+            Reference::Picture(t) => f.write_str(&trf!("Bild von {time}", time = date_time(*t))),
+        }
+    }
+}
+
 pub struct Compare {
     store: FrameStore,
-    pub name: String,
+    pub name: Reference,
     index: usize,
     pos_ms: f64,
     /// go along with the opened recording
@@ -55,8 +72,8 @@ fn color_of(pal: &[Color32], d: f32, span: f32) -> Color32 {
 impl ThermoApp {
     /// Difference with the current tools and emission values applied to both pictures.
     pub(super) fn difference(&mut self) -> Result<Difference, String> {
-        let c = self.compare.as_mut().ok_or("kein Vergleichsbild")?;
-        let fa = self.frame.clone().ok_or("noch kein Bild")?;
+        let c = self.compare.as_mut().ok_or(tr("kein Vergleichsbild"))?;
+        let fa = self.frame.clone().ok_or(tr("noch kein Bild"))?;
         if c.follow {
             if let Source::Playback(pb) = &self.source {
                 c.index = c.store.index_at(pb.pos_ms + 0.5);
@@ -65,7 +82,7 @@ impl ThermoApp {
         let (t, fb) = c.store.read(c.index)?;
         c.pos_ms = t;
         if (fa.w, fa.h) != (fb.w, fb.h) {
-            return Err(format!("Die Bilder sind verschieden groß ({}×{} und {}×{}) – bitte gleich drehen", fa.w, fa.h, fb.w, fb.h));
+            return Err(trf!("Die Bilder sind verschieden groß ({w1}×{h1} und {w2}×{h2}) – bitte gleich drehen", w1 = fa.w, h1 = fa.h, w2 = fb.w, h2 = fb.h));
         }
         let b: Vec<f32> = fb.raw.iter().map(|r| self.lut.c(*r)).collect();
         let rb = measure_tools(&self.tools, &fb, &self.emission, &b, &mut self.luts);
@@ -83,7 +100,7 @@ impl ThermoApp {
         Ok(Difference { w: fa.w, h: fa.h, a, b, d, tools })
     }
 
-    fn set_reference(&mut self, store: FrameStore, name: String) {
+    fn set_reference(&mut self, store: FrameStore, name: Reference) {
         let follow = store.frames() > 1;
         self.compare = Some(Compare { store, name, index: 0, pos_ms: 0.0, follow, fixed: false, span: 5.0, texture: None });
         self.show_compare = true;
@@ -91,9 +108,9 @@ impl ThermoApp {
 
     pub(super) fn remember_picture(&mut self) {
         if let Some(f) = self.frame.clone() {
-            let name = format!("Bild von {}", self.picture_time().format("%d.%m.%Y %H:%M:%S"));
-            self.log(format!("Vergleichsbild gemerkt: {name}"));
-            self.set_reference(FrameStore::Memory { frames: vec![(0.0, f)], names: vec![name.clone()] }, name);
+            let name = Reference::Picture(self.picture_time());
+            self.log(trf!("Vergleichsbild gemerkt: {name}", name = name));
+            self.set_reference(FrameStore::Memory { frames: vec![(0.0, f)], names: vec![String::new()] }, name);
         }
     }
 
@@ -101,9 +118,9 @@ impl ThermoApp {
         match RawReader::open(path) {
             Ok(r) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                self.set_reference(FrameStore::File(r), name);
+                self.set_reference(FrameStore::File(r), Reference::File(name));
             }
-            Err(e) => self.alert(format!("Vergleichsaufnahme nicht lesbar: {e}")),
+            Err(e) => self.alert(trf!("Vergleichsaufnahme nicht lesbar: {e}", e = e)),
         }
     }
 
@@ -128,11 +145,11 @@ impl ThermoApp {
             .collect();
         let scale = ColorScale { lut: &pal, lo: u.from_diff(-span), hi: u.from_diff(span), unit: u.diff_label() };
         let (lo, hi, mean) = d.stats();
-        let c = self.compare.as_ref().ok_or("kein Vergleichsbild")?;
+        let c = self.compare.as_ref().ok_or(tr("kein Vergleichsbild"))?;
         let info = [
-            format!("Differenz zu {}", c.name),
-            self.picture_time().format("%d.%m.%Y  %H:%M:%S").to_string(),
-            format!("Größte {}   Kleinste {}   Mittel {}", fmt_diff(hi, u), fmt_diff(lo, u), fmt_diff(mean, u)),
+            trf!("Differenz zu {name}", name = c.name),
+            date_time(self.picture_time()).replacen(' ', "  ", 1),
+            trf!("Größte {hi}   Kleinste {lo}   Mittel {mean}", hi = fmt_diff(hi, u), lo = fmt_diff(lo, u), mean = fmt_diff(mean, u)),
         ];
         let img = annotate(img, font_px(s), &Annotations { labels, scale: Some(scale), info: Some(info) });
         let png = dir.join(format!("{base}.png"));
@@ -146,37 +163,37 @@ impl ThermoApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("⇄ Vergleich").open(&mut open).default_size([560.0, 620.0]).default_pos([330.0, 90.0]).show(ctx, |ui| self.compare_ui(ui));
+        egui::Window::new(tr("⇄ Vergleich")).open(&mut open).default_size([560.0, 620.0]).default_pos([330.0, 90.0]).show(ctx, |ui| self.compare_ui(ui));
         self.show_compare = open;
     }
 
     fn compare_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("📂 Vergleichsaufnahme …").on_hover_text("Rohdaten (.tcraw), mit denen das gezeigte Bild verglichen wird").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_title("Vergleichsaufnahme öffnen").add_filter("Rohdaten (*.tcraw)", &["tcraw"]).set_directory(&self.out_dir).pick_file() {
+            if ui.button(tr("📂 Vergleichsaufnahme …")).on_hover_text(tr("Rohdaten (.tcraw), mit denen das gezeigte Bild verglichen wird")).clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title(tr("Vergleichsaufnahme öffnen")).add_filter(tr("Rohdaten (*.tcraw)"), &["tcraw"]).set_directory(&self.out_dir).pick_file() {
                     self.open_reference(&p);
                 }
             }
-            if ui.button("Jetziges Bild merken").on_hover_text("Zum Beispiel vor dem Einschalten; danach zeigt der Vergleich die Erwärmung").clicked() {
+            if ui.button(tr("Jetziges Bild merken")).on_hover_text(tr("Zum Beispiel vor dem Einschalten; danach zeigt der Vergleich die Erwärmung")).clicked() {
                 self.remember_picture();
             }
         });
         let playing = matches!(&self.source, Source::Playback(pb) if pb.store.frames() > 1);
         let Some(c) = &mut self.compare else {
-            ui.label(RichText::new("Der Vergleich zeigt für jedes Pixel und jedes Messwerkzeug: gezeigtes Bild minus Vergleichsbild. Beide werden mit den jetzigen Emissionswerten berechnet.").color(MUTED));
+            ui.label(RichText::new(tr("Der Vergleich zeigt für jedes Pixel und jedes Messwerkzeug: gezeigtes Bild minus Vergleichsbild. Beide werden mit den jetzigen Emissionswerten berechnet.")).color(colors().muted));
             return;
         };
-        ui.label(format!("Vergleich mit: {}", c.name));
+        ui.label(trf!("Vergleich mit: {name}", name = c.name));
         let n = c.store.frames();
         if n > 1 {
             ui.horizontal(|ui| {
                 if playing {
-                    ui.checkbox(&mut c.follow, "läuft mit").on_hover_text("Beide Aufnahmen zeigen dieselbe Zeit seit ihrem Beginn");
+                    ui.checkbox(&mut c.follow, tr("läuft mit")).on_hover_text(tr("Beide Aufnahmen zeigen dieselbe Zeit seit ihrem Beginn"));
                 } else {
                     c.follow = false;
                 }
                 let mut i = c.index + 1;
-                if ui.add_enabled(!c.follow, egui::Slider::new(&mut i, 1..=n).text(format!("Bild ({} s)", fmt_num((c.pos_ms / 1000.0) as f32, 1)))).changed() {
+                if ui.add_enabled(!c.follow, egui::Slider::new(&mut i, 1..=n).text(trf!("Bild ({secs} s)", secs = fmt_num((c.pos_ms / 1000.0) as f32, 1)))).changed() {
                     c.index = i - 1;
                 }
             });
@@ -184,16 +201,16 @@ impl ThermoApp {
         let d = match self.difference() {
             Ok(d) => d,
             Err(e) => {
-                ui.label(RichText::new(e).color(REC));
+                ui.label(RichText::new(e).color(colors().error));
                 return;
             }
         };
         let u = self.unit;
         let c = self.compare.as_mut().unwrap();
         ui.horizontal(|ui| {
-            ui.label("Farben:");
-            ui.selectable_value(&mut c.fixed, false, "automatisch");
-            ui.selectable_value(&mut c.fixed, true, "fest ±");
+            ui.label(tr("Farben:"));
+            ui.selectable_value(&mut c.fixed, false, tr("automatisch"));
+            ui.selectable_value(&mut c.fixed, true, tr("fest ±"));
             ui.add_enabled(c.fixed, diff_dv(&mut c.span, u).range(0.1..=1000.0));
         });
         let span = if c.fixed { c.span } else { d.largest().max(0.5) };
@@ -239,22 +256,22 @@ impl ThermoApp {
         if let Some(pos) = resp.hover_pos() {
             let (x, y) = ((((pos.x - r.left()) / k) as usize).min(d.w - 1), (((pos.y - r.top()) / k) as usize).min(d.h - 1));
             let i = y * d.w + x;
-            label_box(&p, pos + Vec2::new(14.0, 12.0), &format!("{}  ({} statt {})", fmt_diff(d.d[i], u), fmt_t(d.a[i], u), fmt_t(d.b[i], u)), Color32::WHITE, &font);
+            label_box(&p, pos + Vec2::new(14.0, 12.0), &trf!("{diff}  ({now} statt {before})", diff = fmt_diff(d.d[i], u), now = fmt_t(d.a[i], u), before = fmt_t(d.b[i], u)), Color32::WHITE, &font);
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(fmt_diff(-span, u)).color(COLD));
+            ui.label(RichText::new(fmt_diff(-span, u)).color(colors().cold));
             let (r, _) = ui.allocate_exact_size(Vec2::new(200.0, 12.0), Sense::hover());
             for i in 0..100 {
                 let x = r.left() + i as f32 * 2.0;
                 ui.painter().rect_filled(Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(2.0, 12.0)), 0.0, pal[i * 256 / 99]);
             }
-            ui.label(RichText::new(fmt_diff(span, u)).color(HOT));
+            ui.label(RichText::new(fmt_diff(span, u)).color(colors().hot));
         });
-        ui.label(format!("Größte {}  ·  kleinste {}  ·  Mittel {}", fmt_diff(hi, u), fmt_diff(lo, u), fmt_diff(mean, u)));
+        ui.label(trf!("Größte {hi}  ·  kleinste {lo}  ·  Mittel {mean}", hi = fmt_diff(hi, u), lo = fmt_diff(lo, u), mean = fmt_diff(mean, u)));
         if !d.tools.is_empty() {
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 egui::Grid::new("compare").num_columns(4).spacing([22.0, 4.0]).striped(true).show(ui, |ui| {
-                    for h in ["Werkzeug", "jetzt", "Vergleich", "Differenz"] {
+                    for h in [tr("Werkzeug"), tr("jetzt"), tr("Vergleich"), tr("Differenz")] {
                         ui.label(RichText::new(h).strong());
                     }
                     ui.end_row();
@@ -268,10 +285,10 @@ impl ThermoApp {
                 });
             });
         }
-        if ui.button("Speichern (Bild und Tabelle)").clicked() {
+        if ui.button(tr("Speichern (Bild und Tabelle)")).clicked() {
             match self.save_difference(&d, span) {
-                Ok(p) => self.log(format!("Vergleich gespeichert: {}", p.display())),
-                Err(e) => self.alert(format!("Vergleich nicht gespeichert: {e}")),
+                Ok(p) => self.log(trf!("Vergleich gespeichert: {path}", path = p.display())),
+                Err(e) => self.alert(trf!("Vergleich nicht gespeichert: {e}", e = e)),
             }
         }
     }

@@ -4,28 +4,28 @@ use super::*;
 use egui::{Key, Modifiers};
 
 const KEYS: &[(&str, &str)] = &[
-    ("Leertaste", "Standbild an/aus; bei Aufnahmen: abspielen/anhalten"),
-    ("F", "Foto"),
-    ("V", "Video starten/stoppen"),
-    ("I", "Intervall-Fotos starten/stoppen"),
-    ("R", "Rohdaten-Aufzeichnung starten/stoppen"),
-    ("P", "Messwert-Protokoll starten/stoppen"),
-    ("1 · 2 · 3 · 4", "Auswählen · Punkt · Bereich · Linie"),
-    ("Entf", "angeklicktes Messwerkzeug löschen"),
-    ("Esc", "zurück zum Auswählen"),
-    ("Strg+Z · Strg+Y", "rückgängig · wiederherstellen"),
-    ("Strg+O", "Aufnahme öffnen"),
-    ("F1", "diese Hilfe"),
+    (txt("Leertaste"), txt("Standbild an/aus; bei Aufnahmen: abspielen/anhalten")),
+    ("F", txt("Foto")),
+    ("V", txt("Video starten/stoppen")),
+    ("I", txt("Intervall-Fotos starten/stoppen")),
+    ("R", txt("Rohdaten-Aufzeichnung starten/stoppen")),
+    ("P", txt("Messwert-Protokoll starten/stoppen")),
+    ("1 · 2 · 3 · 4", txt("Auswählen · Punkt · Bereich · Linie")),
+    (txt("Entf"), txt("angeklicktes Messwerkzeug löschen")),
+    (txt("Esc"), txt("zurück zum Auswählen")),
+    (txt("Strg+Z · Strg+Y"), txt("rückgängig · wiederherstellen")),
+    (txt("Strg+O"), txt("Aufnahme öffnen")),
+    ("F1", txt("diese Hilfe")),
 ];
 
 const TOPICS: &[(&str, &str)] = &[
-    ("Messen", "Links ein Werkzeug wählen und ins Bild klicken oder ziehen. Rechts stehen die Werte. Ein angeklicktes Werkzeug lässt sich verschieben und an den weißen Griffen in der Größe ändern, ein Rechtsklick löscht es."),
-    ("Differenz ΔT", "Unter „Messwerte“ zwei Werkzeuge wählen: Das Programm zeigt den Unterschied ihrer Hauptwerte, auch im Verlauf (Skala rechts) und mit Alarmgrenzen."),
-    ("Emissionsgrad", "Blanke Metalle strahlen wenig und erscheinen sonst viel zu kalt. Den Wert stellen Sie unter „Emission“ für das ganze Bild ein; für ein anderes Material im selben Bild unter „eigener Emissionsgrad“ am Werkzeug."),
-    ("Alarme", "Am Werkzeug eine Grenze einschalten; bei Bereichen und Linien daneben wählen, ob Max, Mittel oder Min zählt. Unter „Alarme“ Ton, Foto und Protokoll wählen. Alarme laufen auch hinter einem Standbild weiter."),
-    ("Verlauf", "Mausrad vergrößert die Zeitachse an der Mausposition, Ziehen verschiebt sie, Doppelklick zeigt wieder alles. Bei geöffneten Aufnahmen springt ein Klick zu diesem Bild."),
-    ("Bericht, Vergleich, Vorlagen", "Unter „Auswertung“ gibt es den druckbaren Messbericht und den Vergleich mit einer anderen Aufnahme. Unter „Messwerte“ speichern Sie Messwerkzeuge und Emissionswerte als Vorlage."),
-    ("Aufnehmen", "Rohdaten (.tcraw) sind die beste Wahl: Sie lassen sich später mit anderen Werkzeugen und Emissionswerten auswerten. Videos und Fotos sind nur Bilder."),
+    (txt("Messen"), txt("Links ein Werkzeug wählen und ins Bild klicken oder ziehen. Rechts stehen die Werte. Ein angeklicktes Werkzeug lässt sich verschieben und an den weißen Griffen in der Größe ändern, ein Rechtsklick löscht es.")),
+    (txt("Differenz ΔT"), txt("Unter „Messwerte“ zwei Werkzeuge wählen: Das Programm zeigt den Unterschied ihrer Hauptwerte, auch im Verlauf (Skala rechts) und mit Alarmgrenzen.")),
+    (txt("Emissionsgrad"), txt("Blanke Metalle strahlen wenig und erscheinen sonst viel zu kalt. Den Wert stellen Sie unter „Emission“ für das ganze Bild ein; für ein anderes Material im selben Bild unter „eigener Emissionsgrad“ am Werkzeug.")),
+    (txt("Alarme"), txt("Am Werkzeug eine Grenze einschalten; bei Bereichen und Linien daneben wählen, ob Max, Mittel oder Min zählt. Unter „Alarme“ Ton, Foto und Protokoll wählen. Alarme laufen auch hinter einem Standbild weiter.")),
+    (txt("Verlauf"), txt("Mausrad vergrößert die Zeitachse an der Mausposition, Ziehen verschiebt sie, Doppelklick zeigt wieder alles. Bei geöffneten Aufnahmen springt ein Klick zu diesem Bild.")),
+    (txt("Bericht, Vergleich, Vorlagen"), txt("Unter „Auswertung“ gibt es den druckbaren Messbericht und den Vergleich mit einer anderen Aufnahme. Unter „Messwerte“ speichern Sie Messwerkzeuge und Emissionswerte als Vorlage.")),
+    (txt("Aufnehmen"), txt("Rohdaten (.tcraw) sind die beste Wahl: Sie lassen sich später mit anderen Werkzeugen und Emissionswerten auswerten. Videos und Fotos sind nur Bilder.")),
 ];
 
 impl ThermoApp {
@@ -103,23 +103,23 @@ impl ThermoApp {
 
     pub(super) fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
-        egui::Window::new("Hilfe").open(&mut open).default_width(540.0).default_pos([330.0, 80.0]).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(tr("Hilfe")).open(&mut open).default_width(540.0).default_pos([330.0, 80.0]).collapsible(false).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(520.0).min_scrolled_height(420.0).show(ui, |ui| {
-                ui.label(RichText::new("Tastenkürzel").strong().size(15.0));
+                ui.label(RichText::new(tr("Tastenkürzel")).strong().size(15.0));
                 egui::Grid::new("keys").num_columns(2).spacing([18.0, 4.0]).striped(true).show(ui, |ui| {
                     for (k, what) in KEYS {
-                        ui.label(RichText::new(*k).monospace().color(ACCENT));
-                        ui.label(*what);
+                        ui.label(RichText::new(tr(k)).monospace().color(colors().accent));
+                        ui.label(tr(what));
                         ui.end_row();
                     }
                 });
                 for (title, text) in TOPICS {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(*title).strong().size(15.0));
-                    ui.label(*text);
+                    ui.label(RichText::new(tr(title)).strong().size(15.0));
+                    ui.label(tr(text));
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("Ausführlich steht alles im Handbuch (docs/HANDBUCH.md).").color(MUTED));
+                ui.label(RichText::new(tr("Ausführlich steht alles im Handbuch (docs/HANDBUCH.md).")).color(colors().muted));
             });
         });
         self.show_help = open;

@@ -50,7 +50,7 @@ impl ThermoApp {
     pub(super) fn write_sidecar(&mut self, raw: &std::path::Path, began: chrono::DateTime<chrono::Local>) {
         let text = self.measurement_file(Some(began));
         if let Err(e) = write_whole(&sidecar(raw), text.as_bytes()) {
-            self.alert(format!("Emissionswerte und Messwerkzeuge zur Aufnahme nicht gespeichert: {e}"));
+            self.alert(trf!("Emissionswerte und Messwerkzeuge zur Aufnahme nicht gespeichert: {e}", e = e));
         }
     }
 
@@ -87,16 +87,16 @@ impl ThermoApp {
         self.apply_measurement(&mut v);
         self.log(what.to_string());
         if self.logger.is_some() || self.video_csv.is_some() {
-            self.log("Hinweis: Die laufende Tabelle behält ihre Spalten – neue Messwerkzeuge stehen erst in der nächsten");
+            self.log(tr("Hinweis: Die laufende Tabelle behält ihre Spalten – neue Messwerkzeuge stehen erst in der nächsten"));
         }
         if !v.bad.is_empty() {
-            self.alert(format!("{what}, aber nicht lesbar: {}", v.bad.join(", ")));
+            self.alert(trf!("{what}, aber nicht lesbar: {list}", what = what, list = v.bad.join(", ")));
         }
     }
 
     pub(super) fn accept_offer(&mut self) {
         if let Some(o) = self.offer.take() {
-            self.use_values(o.values, "Emissionswerte und Messwerkzeuge der Aufnahme übernommen");
+            self.use_values(o.values, tr("Emissionswerte und Messwerkzeuge der Aufnahme übernommen"));
         }
     }
 
@@ -104,14 +104,14 @@ impl ThermoApp {
         let Some(o) = &self.offer else { return };
         let n = o.tools;
         let mut answer = None;
-        egui::Panel::top("offer").frame(egui::Frame::new().fill(Color32::from_rgb(28, 64, 92)).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
+        egui::Panel::top("offer").frame(egui::Frame::new().fill(colors().offer).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let tools = if n == 1 { "1 Messwerkzeug".into() } else { format!("{n} Messwerkzeuge") };
-                ui.label(RichText::new(format!("Mit dieser Aufnahme sind andere Emissionswerte oder Messwerkzeuge gespeichert ({tools}).")).color(Color32::WHITE).strong());
-                if ui.button("Übernehmen").clicked() {
+                let tools = lang::tools(n);
+                ui.label(RichText::new(trf!("Mit dieser Aufnahme sind andere Emissionswerte oder Messwerkzeuge gespeichert ({tools}).", tools = tools)).color(Color32::WHITE).strong());
+                if ui.button(tr("Übernehmen")).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Aktuelle behalten").clicked() {
+                if ui.button(tr("Aktuelle behalten")).clicked() {
                     answer = Some(false);
                 }
             });
@@ -141,19 +141,19 @@ impl ThermoApp {
 
     pub(super) fn save_template(&mut self, name: &str) -> bool {
         let Some(dir) = self.template_dir() else {
-            self.alert("Vorlagen können hier nicht gespeichert werden");
+            self.alert(tr("Vorlagen können hier nicht gespeichert werden"));
             return false;
         };
         let Some(file) = template_file(name) else {
-            self.alert("Bitte einen anderen Namen für die Vorlage wählen");
+            self.alert(tr("Bitte einen anderen Namen für die Vorlage wählen"));
             return false;
         };
         let r = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| write_whole(&dir.join(&file), self.measurement_file(None).as_bytes()));
         self.list_templates();
         match r {
-            Ok(()) => self.log(format!("Vorlage gespeichert: {}", file.trim_end_matches(".txt"))),
+            Ok(()) => self.log(trf!("Vorlage gespeichert: {name}", name = file.trim_end_matches(".txt"))),
             Err(e) => {
-                self.alert(format!("Vorlage nicht gespeichert: {e}"));
+                self.alert(trf!("Vorlage nicht gespeichert: {e}", e = e));
                 return false;
             }
         }
@@ -163,16 +163,16 @@ impl ThermoApp {
     pub(super) fn load_template(&mut self, name: &str) {
         let values = self.template_dir().and_then(|d| read_values(&d.join(format!("{name}.txt"))));
         match values {
-            Some(v) => self.use_values(v, &format!("Vorlage „{name}“ geladen")),
-            None => self.alert(format!("Die Vorlage „{name}“ ist nicht lesbar")),
+            Some(v) => self.use_values(v, &trf!("Vorlage „{name}“ geladen", name = name)),
+            None => self.alert(trf!("Die Vorlage „{name}“ ist nicht lesbar", name = name)),
         }
     }
 
     fn delete_template(&mut self, name: &str) {
         if let Some(d) = self.template_dir() {
             match std::fs::remove_file(d.join(format!("{name}.txt"))) {
-                Ok(()) => self.log(format!("Vorlage gelöscht: {name}")),
-                Err(e) => self.alert(format!("Vorlage nicht gelöscht: {e}")),
+                Ok(()) => self.log(trf!("Vorlage gelöscht: {name}", name = name)),
+                Err(e) => self.alert(trf!("Vorlage nicht gelöscht: {e}", e = e)),
             }
         }
         self.list_templates();
@@ -184,26 +184,26 @@ impl ThermoApp {
         }
         let list = self.templates.clone().unwrap_or_default();
         ui.add_space(8.0);
-        ui.label(RichText::new("Messvorlagen").strong().size(15.0)).on_hover_text("Messwerkzeuge, Alarmgrenzen und Emissionswerte unter einem Namen");
+        ui.label(RichText::new(tr("Messvorlagen")).strong().size(15.0)).on_hover_text(tr("Messwerkzeuge, Alarmgrenzen und Emissionswerte unter einem Namen"));
         let mut todo: Option<(char, String)> = None;
         for n in &list {
             ui.horizontal(|ui| {
-                if ui.button("Laden").on_hover_text("Ersetzt die jetzigen Messwerkzeuge und Emissionswerte (Strg+Z macht das rückgängig)").clicked() {
+                if ui.button(tr("Laden")).on_hover_text(tr("Ersetzt die jetzigen Messwerkzeuge und Emissionswerte (Strg+Z macht das rückgängig)")).clicked() {
                     todo = Some(('l', n.clone()));
                 }
                 // deleting a file cannot be undone: ask once
                 let sure = self.template_delete.as_deref() == Some(n);
-                if ui.button(if sure { "Wirklich löschen?" } else { "🗑" }).clicked() {
+                if ui.button(if sure { tr("Wirklich löschen?") } else { "🗑" }).clicked() {
                     todo = Some((if sure { 'd' } else { '?' }, n.clone()));
                 }
                 ui.label(n);
             });
         }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.template_name).hint_text("Name").desired_width(170.0));
+            ui.add(egui::TextEdit::singleline(&mut self.template_name).hint_text(tr("Name")).desired_width(170.0));
             let exists = template_file(&self.template_name).is_some_and(|f| list.iter().any(|n| f.to_lowercase() == format!("{n}.txt").to_lowercase()));
             let ok = !self.template_name.trim().is_empty();
-            if ui.add_enabled(ok, egui::Button::new(if exists { "Überschreiben" } else { "Speichern" })).clicked() {
+            if ui.add_enabled(ok, egui::Button::new(if exists { tr("Überschreiben") } else { tr("Speichern") })).clicked() {
                 todo = Some(('s', self.template_name.clone()));
             }
         });
@@ -233,22 +233,22 @@ impl ThermoApp {
         if name.is_empty() {
             return;
         }
-        if MATERIALS.iter().any(|m| m.0 == name) {
-            return self.alert(format!("„{name}“ gehört zur eingebauten Liste – bitte einen anderen Namen wählen"));
+        if MATERIALS.iter().any(|m| m.0 == name || lang::english(m.0) == Some(&name)) {
+            return self.alert(trf!("„{name}“ gehört zur eingebauten Liste – bitte einen anderen Namen wählen", name = name));
         }
         let e = self.emission.emissivity;
         self.own_materials.retain(|m| m.0 != name);
         self.own_materials.push((name.clone(), e));
-        self.log(format!("Eigenes Material gespeichert: {name} (ε {})", fmt_num(e, 2)));
+        self.log(trf!("Eigenes Material gespeichert: {name} (ε {eps})", name = name, eps = fmt_num(e, 2)));
         self.material = Some(name);
     }
 
     pub(super) fn own_materials_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.material_name).hint_text("Name").desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut self.material_name).hint_text(tr("Name")).desired_width(150.0));
             let ok = !self.material_name.trim().is_empty();
-            let t = format!("ε {} merken", fmt_num(self.emission.emissivity, 2));
-            if ui.add_enabled(ok, egui::Button::new(t)).on_hover_text("Den eingestellten Emissionsgrad als eigenes Material speichern").clicked() {
+            let t = trf!("ε {eps} merken", eps = fmt_num(self.emission.emissivity, 2));
+            if ui.add_enabled(ok, egui::Button::new(t)).on_hover_text(tr("Den eingestellten Emissionsgrad als eigenes Material speichern")).clicked() {
                 let n = std::mem::take(&mut self.material_name);
                 self.add_material(&n);
             }
@@ -256,7 +256,7 @@ impl ThermoApp {
         let mut del = None;
         for (i, (n, e)) in self.own_materials.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.small_button("🗑").on_hover_text("Aus der Liste nehmen").clicked() {
+                if ui.small_button("🗑").on_hover_text(tr("Aus der Liste nehmen")).clicked() {
                     del = Some(i);
                 }
                 ui.label(RichText::new(format!("{n}  ({})", fmt_num(*e, 2))).small());

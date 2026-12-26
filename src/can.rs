@@ -4,6 +4,7 @@
 //! 8-byte message, IDs counting up from a base ID. 0x8000 (−32768) means "no value".
 //! `PCANBasic.dll` is loaded only when sending starts, so the program runs without it.
 
+use crate::lang::{tr, trf};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -208,12 +209,12 @@ impl Pcan {
         unsafe {
             let h = LoadLibraryW(name.as_ptr());
             if h.is_null() {
-                return Err("PCANBasic.dll nicht gefunden – bitte den PEAK-Treiber (PCAN-Basic) installieren".into());
+                return Err(tr("PCANBasic.dll nicht gefunden – bitte den PEAK-Treiber (PCAN-Basic) installieren").into());
             }
             let f = |n: &[u8]| {
                 let p = GetProcAddress(h, n.as_ptr());
                 if p.is_null() {
-                    Err(format!("PCANBasic.dll: Funktion {} fehlt", String::from_utf8_lossy(&n[..n.len() - 1])))
+                    Err(trf!("PCANBasic.dll: Funktion {name} fehlt", name = String::from_utf8_lossy(&n[..n.len() - 1])))
                 } else {
                     Ok(p)
                 }
@@ -232,7 +233,7 @@ impl Pcan {
         // SAFETY: PCAN-Basic writes at most 256 bytes incl. NUL into the buffer.
         let r = unsafe { (self.err_text)(status, 0x07, buf.as_mut_ptr()) };
         if r != 0 {
-            return format!("Fehler 0x{status:X}");
+            return trf!("Fehler {code}", code = format!("0x{status:X}"));
         }
         let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
         // PCAN returns Windows-1252; good enough for German umlauts in most texts
@@ -267,12 +268,12 @@ pub struct CanSender {
 impl CanSender {
     pub fn start(config: CanConfig) -> Result<Self, String> {
         let pcan = Pcan::load()?;
-        let baud = BAUDRATES.iter().find(|b| b.0 == config.baud).map(|b| b.1).ok_or("unbekannte Baudrate")?;
+        let baud = BAUDRATES.iter().find(|b| b.0 == config.baud).map(|b| b.1).ok_or(tr("unbekannte Baudrate"))?;
         let ch = usb_channel(config.channel);
         // SAFETY: documented PCAN-Basic call; 0 for type/port/interrupt = plug-and-play hardware.
         let st = unsafe { (pcan.init)(ch, baud, 0, 0, 0) };
         if st != 0 {
-            return Err(format!("PCAN-USB {} öffnen: {}", config.channel, pcan.text(st)));
+            return Err(trf!("PCAN-USB {channel} öffnen: {e}", channel = config.channel, e = pcan.text(st)));
         }
         let shared = Arc::new(Shared {
             frames: Mutex::new(Vec::new()),

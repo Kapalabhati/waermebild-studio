@@ -152,15 +152,15 @@ impl ThermoApp {
         (self.selected_tool, self.analysis_region) = (known(self.selected_tool), known(self.analysis_region));
         // the picture may be older than what was restored, so this is the new state
         self.undo.now = Some(self.snapshot());
-        self.log(if back { "Änderung rückgängig gemacht" } else { "Änderung wiederhergestellt" });
+        self.log(if back { tr("Änderung rückgängig gemacht") } else { tr("Änderung wiederhergestellt") });
     }
 
     pub(super) fn undo_buttons(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(self.undo.can_redo(), egui::Button::new("↷")).on_hover_text("Wiederherstellen (Strg+Y)").clicked() {
+            if ui.add_enabled(self.undo.can_redo(), egui::Button::new("↷")).on_hover_text(tr("Wiederherstellen (Strg+Y)")).clicked() {
                 self.undo_step(false);
             }
-            if ui.add_enabled(self.undo.can_undo(), egui::Button::new("↶")).on_hover_text("Rückgängig (Strg+Z)").clicked() {
+            if ui.add_enabled(self.undo.can_undo(), egui::Button::new("↶")).on_hover_text(tr("Rückgängig (Strg+Z)")).clicked() {
                 self.undo_step(true);
             }
         });
@@ -201,7 +201,7 @@ impl ThermoApp {
         let id = self.add_tool(Shape::Delta { a, b });
         let t = self.tools.last_mut().unwrap();
         (t.hi, t.lo) = (10.0, -10.0);
-        let msg = format!("Differenz {} = {} minus {} hinzugefügt", t.name.clone(), self.tool_name(a), self.tool_name(b));
+        let msg = trf!("Differenz {name} = {a} minus {b} hinzugefügt", name = t.name.clone(), a = self.tool_name(a), b = self.tool_name(b));
         self.log(msg);
         Some(id)
     }
@@ -219,10 +219,10 @@ impl ThermoApp {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Differenz ΔT:");
+            ui.label(tr("Differenz ΔT:"));
             for (p, salt) in [(&mut a, "delta_a"), (&mut b, "delta_b")] {
                 if salt == "delta_b" {
-                    ui.label("minus");
+                    ui.label(tr("minus"));
                 }
                 let name = list.iter().find(|l| Some(l.0) == *p).map(|l| l.1.as_str()).unwrap_or("");
                 egui::ComboBox::from_id_salt(salt).width(64.0).selected_text(name).show_ui(ui, |ui| {
@@ -232,7 +232,7 @@ impl ThermoApp {
                 });
             }
             let pair = a.zip(b).filter(|(a, b)| a != b);
-            if ui.add_enabled(pair.is_some(), egui::Button::new("Hinzufügen")).clicked() {
+            if ui.add_enabled(pair.is_some(), egui::Button::new(tr("Hinzufügen"))).clicked() {
                 if let Some((a, b)) = pair {
                     self.selected_tool = self.add_delta(a, b).or(self.selected_tool);
                 }

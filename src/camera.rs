@@ -4,6 +4,7 @@
 //! of each frame is a picture and the lower half holds the raw temperatures as 16-bit
 //! little-endian values (Kelvin * 64). This is public community knowledge about the device.
 
+use crate::lang::{tr, trf};
 use crate::sim::DemoScene;
 use crate::thermal::ThermalFrame;
 use eframe::egui;
@@ -138,7 +139,7 @@ mod backend {
         let (w, h) = (res.width() as usize, res.height() as usize);
         let thermal = w == 256 && (h == 384 || h == 392) && cam.frame_format() == FrameFormat::YUYV;
         if require_thermal && !thermal {
-            return Err(format!("kein Wärmebild-Format ({}×{})", w, h));
+            return Err(trf!("kein Wärmebild-Format ({w}×{h})", w = w, h = h));
         }
         Ok(Cam { cam, w, h })
     }
@@ -151,7 +152,7 @@ mod backend {
         let buf = c.cam.frame_raw().map_err(|e| e.to_string())?;
         // 256x384: upper 192 rows picture, lower 192 rows temperatures.
         let h = if c.h == 392 { 384 } else { c.h };
-        parse_usb_frame(&buf, c.w, h).ok_or_else(|| "Bild unvollständig".to_string())
+        parse_usb_frame(&buf, c.w, h).ok_or_else(|| tr("Bild unvollständig").to_string())
     }
 
     pub fn stop(c: &mut Cam) {
@@ -167,13 +168,13 @@ mod backend {
         Ok(vec![])
     }
     pub fn open(_i: u32, _r: bool) -> Result<Cam, String> {
-        Err("nur unter Windows".into())
+        Err(tr("nur unter Windows").into())
     }
     pub fn start(_c: &mut Cam) -> Result<(), String> {
         Ok(())
     }
     pub fn grab(_c: &mut Cam) -> Result<ThermalFrame, String> {
-        Err("nur unter Windows".into())
+        Err(tr("nur unter Windows").into())
     }
     pub fn stop(_c: &mut Cam) {}
 }
@@ -197,7 +198,7 @@ impl AnyCam {
             AnyCam::Usb(c) => {
                 let buf = c.grab()?;
                 let h = if c.h == 392 { 384 } else { c.h };
-                parse_usb_frame(&buf, c.w, h).ok_or_else(|| "Bild unvollständig".to_string())
+                parse_usb_frame(&buf, c.w, h).ok_or_else(|| tr("Bild unvollständig").to_string())
             }
         }
     }
@@ -251,7 +252,7 @@ fn probe_devices() -> (Vec<DeviceInfo>, Vec<String>) {
                 out.push(DeviceInfo { index: 1000 + i as u32, name: c.name.clone(), thermal: c.is_thermal(), usb: Some((c.bus, c.address)) });
             }
         }
-        Err(e) => errors.push(format!("USB-Suche: {e}")),
+        Err(e) => errors.push(trf!("USB-Suche: {e}", e = e)),
     }
     // 2) normal webcams (Windows camera driver)
     match backend::list() {
@@ -261,7 +262,7 @@ fn probe_devices() -> (Vec<DeviceInfo>, Vec<String>) {
                 out.push(DeviceInfo { index, name, thermal, usb: None });
             }
         }
-        Err(e) => errors.push(format!("Webcam-Suche: {e}")),
+        Err(e) => errors.push(trf!("Webcam-Suche: {e}", e = e)),
     }
     (out, errors)
 }
@@ -307,7 +308,7 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
                         errors = 0;
                     }
                     Err(e) => {
-                        let _ = tx.send(CamMsg::Error(format!("Kamera „{}“ ließ sich nicht öffnen: {e}", d.name)));
+                        let _ = tx.send(CamMsg::Error(trf!("Kamera „{name}“ ließ sich nicht öffnen: {e}", name = d.name, e = e)));
                     }
                 }
                 ctx.request_repaint();
@@ -341,10 +342,10 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
                 }
                 Err(e) => {
                     errors += 1;
-                    if errors > 40 || e == "Kamera getrennt" {
+                    if errors > 40 || e == crate::usbcam::LOST {
                         c.stop();
                         cam = None;
-                        let _ = tx.send(CamMsg::Error(format!("Verbindung zur Kamera verloren: {e}")));
+                        let _ = tx.send(CamMsg::Error(trf!("Verbindung zur Kamera verloren: {e}", e = if e == crate::usbcam::LOST { tr(crate::usbcam::LOST) } else { e.as_str() })));
                         let _ = tx.send(CamMsg::Closed);
                         ctx.request_repaint();
                     } else {
