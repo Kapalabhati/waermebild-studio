@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.9.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**85 Funktionen: 81 vorhanden, 4 teilweise, 0 offen.**
+**86 Funktionen: 82 vorhanden, 4 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -23,7 +23,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Isotherme | Vorhanden | über, unter oder zwischen zwei Temperaturen |
 | Bild vergrößern und verschieben | Vorhanden | ab Version 0.9.0; `zoom.rs`, Mausrad bis 16-fach; nur die Ansicht, alle Werkzeuge treffen auch gedreht und gespiegelt |
 | Taupunkt anzeigen | Vorhanden | ab Version 0.9.0; Isotherme „Taupunkt“ mit Abstand, Wert im Reiter „Emission“; gegen Tabellenwerte geprüft |
-| Jedes Bild messen, auch wenn das Fenster nicht nachkommt | Vorhanden | ab Version 0.9.0; Alarme, Verlauf, Protokoll und Rohdaten mit der Zeit des Bildes; mit künstlich gebremstem Fenster geprüft; Videos zeichnen nur das jeweils neueste Bild |
+| Jedes Bild messen, auch wenn das Fenster nicht nachkommt | Vorhanden | ab Version 0.9.0; Alarme, Verlauf, Protokoll und Rohdaten mit der Zeit des Bildes; mit künstlich gebremstem Fenster geprüft; bis zu gut drei Minuten Stillstand des Fensters |
 | Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
 | Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
 | Einheiten °C, °F, K | Vorhanden | auch bei Alarmgrenzen, Isotherme und Emissionswerten; die Fernsteuerungs-Seite nimmt Grenzen in °C an |
@@ -83,6 +83,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Rohdaten und Temperatur-Tabelle zum Foto | Vorhanden | |
 | Intervall-Fotos | Vorhanden | eigener Ordner je Serie |
 | Video (AVI/MJPEG) mit Messwert-CSV | Vorhanden | Teilung vor 2 GB |
+| Jedes Bild im Video und in seiner Messwert-CSV | Vorhanden | neu nach Version 0.9.0; `video.rs`, gezeichnet wird neben dem Fenster in eigenen Fäden; ausgelassene Bilder werden gemeldet |
 | Rohdaten-Aufzeichnung | Vorhanden | `.tcraw` |
 | Zeitraffer für Rohdaten | Vorhanden | ab Version 0.9.0; ein Bild alle 0 bis 3600 s, ab Werk jedes Bild |
 | Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Vorhanden | Begleitdatei `.tcraw.txt`; ältere Aufnahmen bleiben lesbar |
@@ -138,9 +139,8 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 ## Ideen für später
 
-Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 4 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md):
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 3 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md):
 
 - Abgleich mit mehreren Messpunkten (I-14)
 - Messwerte an eine Hausautomation senden (I-13)
-- Videobilder in einem eigenen Faden zeichnen (I-23)
 - Rohdaten verlustfrei verkleinern (I-19)

@@ -548,6 +548,17 @@ one at once. Everything is in a single file, each frame with its time. With 10 s
 140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
 can only be changed before recording. The speeds 60× and 600× help with playback.
 
+**Video: every frame** (*new after version 0.9.0*): The video contains every frame of the camera, even while the window is busy,
+and the file with the measurements has one row for each frame. Time of day and speed follow the time the frame was taken, not
+the time it was drawn.
+
+- **Size and labels** stay as they were at the start. Palette, unit and tools can still be changed.
+- **After stopping**, the program finishes writing the frames still waiting. If that takes longer than a moment, a note above
+  the image shows how many are left; a new recording can already begin. When you close the program, it waits for them.
+- **If the PC cannot keep up**, a good ten seconds of frames wait in memory, about 64 MB at most. After that, single frames are
+  left out: the video keeps showing the previous one there, and the row with the measurements is still written. A message and
+  the **● REC** display tell you. A smaller video size helps.
+
 ### 9.3 Companion file
 
 Next to every raw data file there is `….tcraw.txt` with start time, emissivity values and measurement tools. Keep both files
@@ -869,7 +880,10 @@ Yes, only the display stands still.
 
 **Are measurements lost when the PC is busy?**
 No (*new in version 0.9.0*). Frames that arrive in the meantime are caught up on and measured with their own time: for
-alarms, chart, log and raw data. Only videos then leave out frames, and so does the file with the measurements of the video.
+alarms, chart, log and raw data, *new after version 0.9.0* also for videos and the file with their measurements
+([9.2](#92-settings-in-the-capture-tab)). There are limits only if the window stands still for long, for example because a file
+dialog is left open: after more than ten seconds frames can be missing in the video, after a good three minutes in everything
+else, too. The program reports both.
 
 **Does the program transfer data to the internet?**
 No. There is no telemetry and no update check. Only stream and CAN pass values on, and both must be started by hand.

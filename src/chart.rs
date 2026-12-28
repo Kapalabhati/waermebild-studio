@@ -301,7 +301,14 @@ pub fn visible_points(times: &[f64], values: &[f32], from: f64, to: f64, columns
     if n <= columns * 2 {
         return (a..b).collect();
     }
-    let mut out = Vec::with_capacity(columns * 3);
+    let mut out = Vec::with_capacity(columns * 3 + 2);
+    // the samples outside only lead the line to the edge; they can be hours away
+    let before = times[a] < from;
+    let after = b - a > before as usize && times[b - 1] > to;
+    let (a, b) = (a + before as usize, b - after as usize);
+    if before {
+        out.push(a - 1);
+    }
     // columns of equal time, not of equal number: older samples can be thinned out
     let (begin, width) = (times[a], (times[b - 1] - times[a]) / columns as f64);
     let mut j = a;
@@ -316,6 +323,9 @@ pub fn visible_points(times: &[f64], values: &[f32], from: f64, to: f64, columns
         keep.sort_unstable();
         keep.dedup();
         out.extend(keep);
+    }
+    if after {
+        out.push(b);
     }
     out
 }
@@ -695,6 +705,21 @@ mod tests {
         assert!(p.windows(2).all(|w| w[0] < w[1]) && p.len() <= 1500);
         // all at one moment: no crash
         assert!(!visible_points(&vec![5.0; 4000], &vec![1.0; 4000], 0.0, 9.0, 100).is_empty());
+    }
+
+    /// After a long pause of the camera, the samples before it are far outside the view. They
+    /// must not take the width from those in view.
+    #[test]
+    fn long_pause_beside_the_view() {
+        let mut times = vec![0.0, 1.0];
+        times.extend((0..5000).map(|i| 36_000.0 + i as f64 * 0.04));
+        times.push(90_000.0);
+        let values: Vec<f32> = (0..times.len()).map(|i| (i % 7) as f32).collect();
+        let p = visible_points(&times, &values, 35_990.0, 37_000.0, 800);
+        assert!(p.len() > 1600 && p.len() <= 2402, "{}", p.len());
+        assert_eq!((p[0], *p.last().unwrap()), (1, times.len() - 1), "die Linie reicht bis zum Rand");
+        assert!(p.windows(2).all(|w| w[0] < w[1]));
+        assert!(p[1..p.len() - 1].windows(2).all(|w| times[w[1]] - times[w[0]] < 1.0));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! An opened recording as a video or as single pictures.
 
+use super::video::CapLook;
 use super::*;
 
 /// Time spent per window refresh, so the program stays usable meanwhile.
@@ -12,6 +13,8 @@ enum Out {
 
 pub struct Export {
     out: Out,
+    /// size and lettering chosen at the beginning
+    look: CapLook,
     next: usize,
     step: usize,
     total: usize,
@@ -72,8 +75,9 @@ impl ThermoApp {
         self.seek_playback(0);
         self.new_frame = false;
         self.evaluate(true);
+        let look = if video { self.look(self.video_scale, true) } else { self.look(self.photo_scale, self.photo_marks) };
         let out = if video {
-            let size = self.render_capture(self.video_scale, true).dimensions();
+            let size = look.size(self.frame_size());
             let p = dir.join(format!("{}.avi", free_base(&dir, &timestamp_name("aufnahme"), &[".avi"])));
             VideoRecorder::start_fixed(p.clone(), size.0, size.1, fps).map(|v| Out::Video(v, p))
         } else {
@@ -83,7 +87,7 @@ impl ThermoApp {
         match out {
             Ok(out) => {
                 self.log(trf!("Ausgabe gestartet: {frames}", frames = lang::pictures(total.div_ceil(step))));
-                self.export = Some(Export { out, next: 0, step, total, written: 0, unreadable: 0, back });
+                self.export = Some(Export { out, look, next: 0, step, total, written: 0, unreadable: 0, back });
             }
             Err(e) => {
                 self.seek_playback(back);
@@ -135,13 +139,12 @@ impl ThermoApp {
         }
         match &mut x.out {
             Out::Video(v, _) => {
-                let img = self.render_capture(self.video_scale, true);
-                if img.dimensions() != v.size {
+                if x.look.size(self.frame_size()) != v.size {
                     return Err(tr("Bildgröße geändert").into());
                 }
-                v.push_wait(img)?;
+                v.push_wait(self.shot(x.look, Instant::now(), self.picture_time(), Vec::new()))?;
             }
-            Out::Pictures(p) => save_png(&self.render_capture(self.photo_scale, self.photo_marks), &p.join(format!("bild_{:06}.png", x.next + 1)))?,
+            Out::Pictures(p) => save_png(&self.capture(x.look, self.picture_time()).draw(), &p.join(format!("bild_{:06}.png", x.next + 1)))?,
         }
         x.written += 1;
         Ok(())
@@ -149,7 +152,7 @@ impl ThermoApp {
 
     fn end_export(&mut self, x: Export, stopped: Option<String>) {
         let (path, closed) = match x.out {
-            Out::Video(v, p) => (p, v.finish()),
+            Out::Video(mut v, p) => (p, v.end()),
             Out::Pictures(p) => (p, Ok(())),
         };
         self.seek_playback(x.back);

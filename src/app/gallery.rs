@@ -35,10 +35,26 @@ struct Look {
 }
 
 struct Seen {
-    /// `None`: not readable, the reason is in `text`
-    look: Option<(Look, TextureHandle)>,
-    text: String,
+    /// or why it is not readable
+    look: Result<(Look, TextureHandle), String>,
+    /// calculated with these values, if there are none beside the recording
+    emission: EmissionSettings,
     used: u64,
+}
+
+impl Look {
+    /// Length, temperatures and alarms. Made anew each time: the unit can change.
+    fn text(&self, unit: TempUnit) -> String {
+        let mut t = vec![lang::pictures(self.frames)];
+        if self.secs >= 1.0 {
+            t.push(fmt_dur(self.secs.round() as u64));
+        }
+        t.push(trf!("{min} bis {max}", min = fmt_t(self.min, unit), max = fmt_t(self.max, unit)));
+        if self.alarms > 0 {
+            t.push(trf!("⚠ Alarme: {n}", n = self.alarms));
+        }
+        t.join("  ·  ")
+    }
 }
 
 enum Job {
@@ -49,7 +65,7 @@ enum Job {
 
 enum Found {
     List(Result<Vec<Entry>, String>),
-    Look(PathBuf, Result<Look, String>),
+    Look(PathBuf, EmissionSettings, Result<Look, String>),
 }
 
 struct Reader {
@@ -66,7 +82,7 @@ pub struct Gallery {
     list: Option<Result<Vec<Entry>, String>>,
     dir: PathBuf,
     seen: HashMap<PathBuf, Seen>,
-    wanted: Vec<PathBuf>,
+    wanted: (Vec<PathBuf>, EmissionSettings),
     clock: u64,
 }
 
@@ -158,7 +174,7 @@ impl Reader {
                     Err(_) => {
                         let Some(e) = rows.pop_front() else { continue };
                         let l = look(&e, &emission, &colors);
-                        Found::Look(e.path, l)
+                        Found::Look(e.path, emission, l)
                     }
                 };
                 if tell.send(answer).is_err() {
@@ -180,34 +196,23 @@ impl Gallery {
         self.dir = dir.to_path_buf();
         self.list = None;
         self.seen.clear();
-        self.wanted.clear();
+        self.wanted.0.clear();
         if self.reader.as_ref().is_none_or(|r| r.jobs.send(Job::List(self.dir.clone())).is_err()) {
             self.list = Some(Err(tr("Ordner lässt sich gerade nicht lesen").into()));
         }
     }
 
-    fn collect(&mut self, ctx: &egui::Context, unit: TempUnit) {
+    fn collect(&mut self, ctx: &egui::Context) {
         let Some(r) = &self.reader else { return };
         while let Ok(f) = r.found.try_recv() {
             match f {
                 Found::List(l) => self.list = Some(l),
-                Found::Look(path, l) => {
-                    let seen = match l {
-                        Ok(l) => {
-                            let tex = ctx.load_texture("uebersicht", l.pic.clone(), egui::TextureOptions::LINEAR);
-                            let mut t = vec![lang::pictures(l.frames)];
-                            if l.secs >= 1.0 {
-                                t.push(fmt_dur(l.secs.round() as u64));
-                            }
-                            t.push(trf!("{min} bis {max}", min = fmt_t(l.min, unit), max = fmt_t(l.max, unit)));
-                            if l.alarms > 0 {
-                                t.push(trf!("⚠ Alarme: {n}", n = l.alarms));
-                            }
-                            Seen { text: t.join("  ·  "), look: Some((l, tex)), used: self.clock }
-                        }
-                        Err(e) => Seen { look: None, text: e, used: self.clock },
-                    };
-                    self.seen.insert(path, seen);
+                Found::Look(path, emission, l) => {
+                    let look = l.map(|l| {
+                        let tex = ctx.load_texture("uebersicht", l.pic.clone(), egui::TextureOptions::LINEAR);
+                        (l, tex)
+                    });
+                    self.seen.insert(path, Seen { look, emission, used: self.clock });
                 }
             }
         }
@@ -218,12 +223,13 @@ impl Gallery {
         }
     }
 
-    /// Asks for the pictures of the rows in view that are still missing.
+    /// Asks for the pictures of the rows in view that are still missing or were calculated with
+    /// other emission values.
     fn want(&mut self, rows: Vec<Entry>, emission: EmissionSettings) {
-        let missing: Vec<Entry> = rows.into_iter().filter(|e| !self.seen.contains_key(&e.path)).collect();
-        let paths: Vec<PathBuf> = missing.iter().map(|e| e.path.clone()).collect();
-        if paths != self.wanted {
-            self.wanted = paths;
+        let missing: Vec<Entry> = rows.into_iter().filter(|e| self.seen.get(&e.path).is_none_or(|s| s.emission != emission)).collect();
+        let wanted = (missing.iter().map(|e| e.path.clone()).collect(), emission);
+        if wanted != self.wanted {
+            self.wanted = wanted;
             if let Some(r) = &self.reader {
                 let _ = r.jobs.send(Job::Look(missing, emission));
             }
@@ -231,38 +237,38 @@ impl Gallery {
     }
 
     /// One row; `true`: open it.
-    fn row(ui: &mut egui::Ui, e: &Entry, seen: Option<&Seen>, busy: bool) -> bool {
+    fn row(ui: &mut egui::Ui, e: &Entry, seen: Option<&Seen>, unit: TempUnit, busy: bool) -> bool {
         let c = colors();
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW - 6.0), Sense::hover());
         let button = Rect::from_min_size(Pos2::new(r.right() - 88.0, r.center().y - 14.0), Vec2::new(80.0, 28.0));
         ui.painter().rect_filled(r, 6.0, c.card);
         let pic = Rect::from_center_size(r.left_center() + Vec2::new(PIC.x * 0.5 + 4.0, 0.0), PIC);
         ui.painter().rect_filled(pic, 3.0, Color32::BLACK);
-        if let Some((l, tex)) = seen.and_then(|s| s.look.as_ref()) {
+        if let Some((l, tex)) = seen.and_then(|s| s.look.as_ref().ok()) {
             let size = Vec2::new(l.pic.size[0] as f32, l.pic.size[1] as f32);
             let size = size * (pic.width() / size.x).min(pic.height() / size.y);
             ui.painter().image(tex.id(), Rect::from_center_size(pic.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        let began = seen.and_then(|s| s.look.as_ref()).and_then(|l| l.0.began).unwrap_or_else(|| e.saved.into());
+        let began = seen.and_then(|s| s.look.as_ref().ok()).and_then(|l| l.0.began).unwrap_or_else(|| e.saved.into());
         let mut line2 = format!("{}  ·  {}", date_time(began), fmt_bytes(e.bytes));
         if e.series > 0 {
             line2 = format!("{}  ·  {line2}", tr("Intervall-Serie"));
         }
-        let (line3, color) = match seen {
-            _ if busy => (tr("wird gerade aufgenommen"), REC),
-            Some(s) if s.look.is_none() => (s.text.as_str(), c.error),
-            Some(s) => (s.text.as_str(), c.muted),
-            None => ("…", c.muted),
+        let (line3, color) = match seen.map(|s| &s.look) {
+            _ if busy => (tr("wird gerade aufgenommen").to_string(), REC),
+            Some(Err(e)) => (e.clone(), c.error),
+            Some(Ok((l, _))) => (l.text(unit), c.muted),
+            None => ("…".to_string(), c.muted),
         };
         let text = Rect::from_min_max(Pos2::new(pic.right() + 10.0, r.top()), Pos2::new(button.left() - 8.0, r.bottom()));
-        for (y, t, size, color) in [(8.0, e.name.as_str(), 14.0, c.strong), (31.0, line2.as_str(), 12.0, c.muted), (52.0, line3, 12.0, color)] {
+        for (y, t, size, color) in [(8.0, e.name.as_str(), 14.0, c.strong), (31.0, line2.as_str(), 12.0, c.muted), (52.0, line3.as_str(), 12.0, color)] {
             let mut job = egui::text::LayoutJob::simple_singleline(t.to_string(), FontId::proportional(size), color);
             job.wrap = egui::text::TextWrapping::truncate_at_width(text.width());
             let g = ui.painter().layout_job(job);
             ui.painter().galley(text.min + Vec2::new(0.0, y), g, color);
         }
         ui.interact(text, ui.scope_id().with(&e.path), Sense::hover()).on_hover_text(format!("{}\n{line3}", e.name));
-        let bad = seen.is_some_and(|s| s.look.is_none());
+        let bad = seen.is_some_and(|s| s.look.is_err());
         ui.add_enabled_ui(!busy && !bad, |ui| ui.put(button, egui::Button::new(tr("Öffnen")))).inner.clicked()
     }
 }
@@ -286,7 +292,7 @@ impl ThermoApp {
             self.gallery.read(ctx, &self.out_dir);
         }
         self.gallery.clock += 1;
-        self.gallery.collect(ctx, self.unit);
+        self.gallery.collect(ctx);
         let busy = self.open_recordings();
         let (mut open, mut again, mut chosen) = (true, false, None);
         let most = (ctx.content_rect().height() - 220.0).max(180.0);
@@ -318,7 +324,7 @@ impl ThermoApp {
                         s.used = g.clock;
                     }
                     let recording = busy.iter().any(|b| b.starts_with(&e.path));
-                    if Gallery::row(ui, e, g.seen.get(&e.path), recording) {
+                    if Gallery::row(ui, e, g.seen.get(&e.path), self.unit, recording) {
                         chosen = Some(e.path.clone());
                     }
                     if !recording {
@@ -428,6 +434,19 @@ mod tests {
         for t in ["3 von 3 Aufnahmen, die neuesten zuerst", "alt.tcraw", "intervall_1", "Datei zu kurz"] {
             assert!(texts.iter().any(|x| x.0 == t), "{t} fehlt in {texts:?}");
         }
+        // another unit or emissivity while the window is open: the values follow
+        let line = |texts: &[(String, Rect)]| texts.iter().find(|t| t.0.contains(" bis ") && t.0.starts_with("5 ")).unwrap().0.clone();
+        let before = line(&texts);
+        app.unit = TempUnit::Fahrenheit;
+        let fahrenheit = line(&draw(&mut app, vec![]));
+        assert!(before.contains("°C") && fahrenheit.contains("°F") && !fahrenheit.contains("°C"), "{fahrenheit}");
+        app.unit = TempUnit::Celsius;
+        app.emission.emissivity = 0.5;
+        let start = Instant::now();
+        while line(&draw(&mut app, vec![])) == before {
+            std::thread::sleep(Duration::from_millis(10));
+            assert!(start.elapsed().as_secs() < 30, "noch die alten Werte: {before}");
+        }
         app.gallery.filter = "ALT".into();
         draw(&mut app, vec![]);
         let texts = draw(&mut app, vec![]);
@@ -463,9 +482,9 @@ mod tests {
         let mut g = Gallery::default();
         g.reader = Reader::start(app.egui_ctx.clone());
         for i in 0..MAX_SEEN as u64 + 50 {
-            g.seen.insert(PathBuf::from(format!("{i}")), Seen { look: None, text: String::new(), used: i });
+            g.seen.insert(PathBuf::from(format!("{i}")), Seen { look: Err(String::new()), emission: EmissionSettings::default(), used: i });
         }
-        g.collect(&app.egui_ctx, TempUnit::Celsius);
+        g.collect(&app.egui_ctx);
         assert!(g.seen.len() == MAX_SEEN && !g.seen.contains_key(std::path::Path::new("49")) && g.seen.contains_key(std::path::Path::new("50")));
         let _ = std::fs::remove_dir_all(dir);
     }

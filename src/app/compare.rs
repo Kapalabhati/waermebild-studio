@@ -143,7 +143,7 @@ impl ThermoApp {
                 Label { x: (x + 0.5) * s as f32, y: (y + 0.5) * s as f32, anchor, text: format!("{} {}", t.name, fmt_diff(v.2, u)), color: Color32::WHITE }
             })
             .collect();
-        let scale = ColorScale { lut: &pal, lo: u.from_diff(-span), hi: u.from_diff(span), unit: u.diff_label() };
+        let scale = ColorScale { lut: &pal, lo: u.from_diff(-span), hi: u.from_diff(span), unit: u.diff_label(), comma: lang::lang() == lang::Lang::De };
         let (lo, hi, mean) = d.stats();
         let c = self.compare.as_ref().ok_or(tr("kein Vergleichsbild"))?;
         let info = [

@@ -12,8 +12,7 @@ Stand: Dezember 2026. Diese Sammlung enthält nur Dinge, die es im Programm noch
 |---|---|---|
 | 1 | **I-14** Abgleich mit mehreren Messpunkten | Die Anzeige wird über den ganzen Bereich genauer, nicht nur an einer Stelle. |
 | 2 | **I-13** Messwerte an eine Hausautomation senden | Temperaturen und Alarme lösen anderswo etwas aus, ohne dass jemand zusieht. |
-| 3 | **I-23** Videobilder in einem eigenen Faden zeichnen | Videos bekommen auch auf langsamen Rechnern jedes Bild. |
-| 4 | **I-19** Rohdaten verlustfrei verkleinern | Längere Aufnahmen bei gleichem Platz. |
+| 3 | **I-19** Rohdaten verlustfrei verkleinern | Längere Aufnahmen bei gleichem Platz. |
 
 ## Neue Funktionen
 
@@ -27,4 +26,3 @@ Stand: Dezember 2026. Diese Sammlung enthält nur Dinge, die es im Programm noch
 | Nr. | Idee | Nutzen | Umsetzung | Aufwand | Nötig |
 |---|---|---|---|---|---|
 | I-19 | Rohdaten verlustfrei verkleinern | Längere Aufnahmen bei gleichem Platz. | `record.rs`: Bilder als Unterschied zum vorigen Bild packen; neue Formatkennung, alte Dateien bleiben lesbar. | groß | Messung mit echten Aufnahmen |
-| I-23 | Videobilder in einem eigenen Faden zeichnen | Videos bekommen jedes Bild; heute nur das neueste je Fensteraufbau. Ein beschriftetes Bild in dreifacher Größe braucht etwa 15 bis 30 ms. | `app.rs` render_capture von der Oberfläche lösen: Bild, Farben und Beschriftung übergeben, im Faden von `record.rs` zeichnen. | mittel | nichts |

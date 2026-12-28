@@ -36,6 +36,7 @@ mod rate;
 mod report;
 mod scale;
 mod session;
+mod video;
 mod zoom;
 
 use alarm::Alarms;
@@ -50,6 +51,7 @@ use rate::{RateLimit, Rates};
 use report::ReportForm;
 use scale::ScaleDrag;
 use session::Offer;
+use video::{VideoTable, Videos};
 use zoom::View;
 
 use std::path::PathBuf;
@@ -628,7 +630,7 @@ pub struct ThermoApp {
     behind: bool,
     ema: Option<Vec<f32>>,
     new_frame: bool,
-    /// measured, but not yet offered to video and interval photos
+    /// measured, but not yet offered to interval photos
     to_capture: bool,
     temps: Vec<f32>,
     stats: FrameStats,
@@ -737,7 +739,8 @@ pub struct ThermoApp {
     cap_info: bool,
     interval: Interval,
     video: Option<VideoRecorder>,
-    video_csv: Option<(CsvLogger, Columns)>,
+    video_csv: Option<VideoTable>,
+    videos: Videos,
     video_scale: u32,
     video_with_csv: bool,
     raw_rec: Option<RawWriter>,
@@ -954,6 +957,7 @@ impl ThermoApp {
             },
             video: None,
             video_csv: None,
+            videos: Videos::default(),
             video_scale: 3,
             video_with_csv: true,
             raw_rec: None,
@@ -1407,7 +1411,8 @@ impl ThermoApp {
     fn open_recordings(&self) -> Vec<PathBuf> {
         let mut v = self.video.as_ref().map(|v| v.parts()).unwrap_or_default();
         v.extend(self.export_files());
-        v.extend(self.video_csv.as_ref().map(|(l, _)| l.path.clone()));
+        v.extend(self.video_csv.as_ref().map(|t| t.path.clone()));
+        v.extend(self.videos.files());
         v.extend(self.raw_rec.as_ref().map(|r| r.path.clone()));
         v.extend(self.event.path());
         v.extend(self.logger.as_ref().map(|(l, _)| l.path.clone()));
@@ -1925,6 +1930,7 @@ impl ThermoApp {
                 }
             }
             CamMsg::Frame(f, at) => {
+                self.worker.backlog.taken(&f);
                 if matches!(self.source, Source::Camera(_)) {
                     self.last_cam_frame = Instant::now();
                     self.incoming_at(f, at);
@@ -1958,12 +1964,21 @@ impl ThermoApp {
         while !self.behind {
             let Source::Demo(d) = &self.source else { break };
             let Ok((f, at)) = d.rx.try_recv() else { break };
+            d.backlog.taken(&f);
             self.measure_waiting();
             self.incoming_at(f, at);
             self.behind = begin.elapsed() >= CATCH_UP;
         }
         if self.behind {
             ctx.request_repaint();
+        } else {
+            let mut lost = self.worker.backlog.lost();
+            if let Source::Demo(d) = &self.source {
+                lost += d.backlog.lost();
+            }
+            if lost > 0 {
+                self.alert(trf!("{frames} fehlen in Verlauf und Aufnahmen: Das Fenster stand zu lange still, zum Beispiel wegen eines offenen Dateidialogs.", frames = lang::pictures(lost)));
+            }
         }
         // playback
         let dt = ctx.input(|i| i.stable_dt).min(0.2) as f64;
@@ -2091,8 +2106,7 @@ impl ThermoApp {
         }
         self.measure_waiting();
         if std::mem::take(&mut self.to_capture) {
-            // drawing pictures takes much longer than measuring: only the newest one
-            self.write_video_values();
+            // drawing and saving photos takes much longer than measuring: only the newest picture
             self.capture_tick();
         } else {
             self.use_settings();
@@ -2127,6 +2141,7 @@ impl ThermoApp {
         self.alarm_tick(self.alarm_clock());
         self.sample_history();
         self.write_logs();
+        self.video_picture();
         self.to_capture = true;
     }
 
@@ -2196,10 +2211,11 @@ impl ThermoApp {
 
     /// Stops or continues the display. Measuring, alarms and recordings always go on.
     fn set_frozen(&mut self, on: bool) {
+        let time = self.picture_time();
         self.frozen = on;
         self.still = None;
         if on && matches!(self.source, Source::Camera(_) | Source::Demo(_)) {
-            self.still = self.frame.clone().map(|frame| Still { frame, time: chrono::Local::now() });
+            self.still = self.frame.clone().map(|frame| Still { frame, time });
         }
     }
 
@@ -2251,6 +2267,9 @@ impl ThermoApp {
         match (&self.still, &self.source, self.file_origin) {
             (Some(s), _, _) if self.in_still => s.time,
             (_, Source::Playback(pb), Some(o)) => o + chrono::Duration::milliseconds(pb.pos_ms.round() as i64),
+            // it can have waited, or be the last one before the camera was lost
+            (_, Source::Camera(_) | Source::Demo(_), _) => clock_at(self.frame_at),
+            (_, Source::None, _) if self.outage.is_some() => clock_at(self.frame_at),
             _ => chrono::Local::now(),
         }
     }
@@ -2359,7 +2378,8 @@ impl ThermoApp {
             Some(t) => now.saturating_duration_since(t).as_secs_f32() >= self.log_every,
         };
         if due {
-            let row = self.logger.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
+            // pictures from before the start can still have been waiting
+            let row = self.logger.as_ref().filter(|(lg, _)| now >= lg.started).map(|(lg, ids)| self.csv_row(ids, lg.started));
             let mut r = Ok(());
             if let (Some(row), Some((lg, ids))) = (row, &mut self.logger) {
                 r = lg.row(&row, &ids.style);
@@ -2369,19 +2389,6 @@ impl ThermoApp {
                 self.logger = None;
                 self.alert(trf!("Temperatur-Protokoll abgebrochen: {e}", e = e));
             }
-        }
-    }
-
-    /// One row for each picture of the video.
-    fn write_video_values(&mut self) {
-        let row = self.video_csv.as_ref().map(|(lg, ids)| self.csv_row(ids, lg.started));
-        let mut r = Ok(());
-        if let (Some(row), Some((lg, ids))) = (row, &mut self.video_csv) {
-            r = lg.row(&row, &ids.style);
-        }
-        if let Err(e) = r {
-            self.video_csv = None;
-            self.alert(trf!("Messwerte zum Video abgebrochen: {e}", e = e));
         }
     }
 
@@ -2419,73 +2426,6 @@ impl ThermoApp {
             }
         }
         m
-    }
-
-    /// Picture for saving: colours, marks and (if switched on) value labels,
-    /// colour scale with temperatures and an info strip with date and time.
-    fn render_capture(&self, scale: u32, with_marks: bool) -> image::RgbImage {
-        let (w, h) = self.frame_size();
-        let s = scale.max(1);
-        let sf = s as f32;
-        let marks = if with_marks { self.marks() } else { Vec::new() };
-        let base = render_rgb(&self.colors, w, h, s, &marks, None);
-        let px = font_px(s);
-        let u = self.unit;
-        let at = |x: f32, y: f32| ((x + 0.5) * sf, (y + 0.5) * sf);
-        let mut labels = Vec::new();
-        if with_marks && self.cap_labels {
-            for t in &self.tools {
-                let text = tool_label(t, u);
-                let (x, y, anchor) = match t.shape {
-                    Shape::Spot { x, y } => {
-                        let (a, b) = at(x, y);
-                        (a, b, Anchor::Point)
-                    }
-                    Shape::Line { x0, y0, .. } => {
-                        let (a, b) = at(x0, y0);
-                        (a, b, Anchor::Point)
-                    }
-                    Shape::Delta { .. } => {
-                        let Some((x, y)) = self.delta_middle(t) else { continue };
-                        let (a, b) = at(x, y);
-                        (a, b, Anchor::Point)
-                    }
-                    _ => {
-                        let (x0, y0, _, _) = t.shape.bbox();
-                        (x0.max(0.0) * sf, y0.max(0.0) * sf, Anchor::Corner)
-                    }
-                };
-                labels.push(Label { x, y, anchor, text, color: t.color });
-            }
-            if self.show_center {
-                let (a, b) = at((w / 2) as f32, (h / 2) as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Mitte {t}", t = fmt_t(self.stats.center, u)), color: Color32::WHITE });
-            }
-            if self.show_max {
-                let (a, b) = at(self.stats.max_pos.0 as f32, self.stats.max_pos.1 as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Max {t}", t = fmt_t(self.stats.max, u)), color: HOT });
-            }
-            if self.show_min {
-                let (a, b) = at(self.stats.min_pos.0 as f32, self.stats.min_pos.1 as f32);
-                labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Min {t}", t = fmt_t(self.stats.min, u)), color: COLD });
-            }
-        }
-        let scale_info = self.cap_scale.then(|| ColorScale {
-            lut: &self.view_lut,
-            lo: u.from_c(self.cur_lo),
-            hi: u.from_c(self.cur_hi),
-            unit: u.label(),
-        });
-        let info = self.cap_info.then(|| {
-            let when = date_time(self.picture_time()).replacen(' ', "  ", 1);
-            let mut right = format!("ε {}", fmt_num(self.emission.emissivity, 2));
-            if self.iso_on {
-                right = trf!("Isotherme {iso}   {eps}", iso = self.iso_text(), eps = right);
-            }
-            let st = trf!("Max {max}   Min {min}   Mitte {center}   Ø {avg}", max = fmt_t(self.stats.max, u), min = fmt_t(self.stats.min, u), center = fmt_t(self.stats.center, u), avg = fmt_t(self.stats.mean, u));
-            [when, right, st]
-        });
-        annotate(base, px, &Annotations { labels, scale: scale_info, info })
     }
 
     /// Limits of the isotherm; without a dew point nothing is marked.
@@ -3106,28 +3046,6 @@ impl ThermoApp {
     }
 
     fn capture_tick(&mut self) {
-        // video
-        if self.video.is_some() {
-            let img = self.render_capture(self.video_scale, true);
-            let mut stop = false;
-            let mut failed = None;
-            if let Some(v) = &mut self.video {
-                if (img.width(), img.height()) == v.size {
-                    failed = v.push(img).err();
-                } else {
-                    stop = true;
-                }
-            }
-            if let Some(e) = failed {
-                self.video = None;
-                self.stop_video(); // closes the table of values
-                self.alert(trf!("Video-Aufnahme abgebrochen: {e}", e = e));
-            }
-            if stop {
-                self.stop_video();
-                self.log(tr("Video beendet: Bildgröße geändert"));
-            }
-        }
         // interval photos
         if self.interval.active && Instant::now() >= self.interval.next_at {
             self.interval.next_at = Instant::now() + Duration::from_secs_f32(self.interval.every_s.max(0.5));
@@ -3206,61 +3124,6 @@ impl ThermoApp {
                 self.log(trf!("Intervall-Fotos alle {secs} s → {folder}", secs = fmt_num(self.interval.every_s, 1), folder = folder.display()));
             }
             Err(e) => self.alert(e),
-        }
-    }
-
-    fn toggle_video(&mut self) {
-        if self.video.is_some() {
-            self.stop_video();
-            return;
-        }
-        let dir = match self.recording_dir() {
-            Ok(d) => d,
-            Err(e) => return self.alert(e),
-        };
-        let size = self.render_capture(self.video_scale, true).dimensions();
-        let base = free_base(&dir, &timestamp_name("video"), &[".avi", "_messwerte.csv"]);
-        let path = dir.join(format!("{base}.avi"));
-        match VideoRecorder::start(path.clone(), size.0, size.1) {
-            Ok(v) => {
-                self.video = Some(v);
-                self.log(trf!("Video-Aufnahme gestartet: {path}", path = path.display()));
-                if self.video_with_csv {
-                    let ids = self.csv_ids();
-                    let header = self.csv_header(&ids);
-                    match CsvLogger::create(dir.join(format!("{base}_messwerte.csv")), &header, &self.csv_style()) {
-                        Ok(l) => self.video_csv = Some((l, ids)),
-                        Err(e) => self.log(trf!("Messwert-Datei: {e}", e = e)),
-                    }
-                }
-            }
-            Err(e) => self.alert(trf!("Video fehlgeschlagen: {e}", e = e)),
-        }
-    }
-
-    fn stop_video(&mut self) {
-        if let Some(v) = self.video.take() {
-            let (frames, dropped) = (v.frames, v.dropped);
-            let parts = v.parts();
-            match v.finish() {
-                Ok(()) => {
-                    let first = parts.first().map(|p| p.display().to_string()).unwrap_or_default();
-                    self.log(if parts.len() > 1 {
-                        trf!("Video gespeichert ({frames} in {parts} Teilen): {path}", frames = lang::pictures(frames), parts = parts.len(), path = first)
-                    } else {
-                        trf!("Video gespeichert ({frames}): {path}", frames = lang::pictures(frames), path = first)
-                    });
-                    if dropped > 0 {
-                        self.log(trf!("{dropped} ausgelassen, weil der PC nicht nachkam", dropped = lang::pictures(dropped)));
-                    }
-                }
-                Err(e) => self.alert(trf!("Video-Fehler: {e}", e = e)),
-            }
-        }
-        if let Some((l, _)) = self.video_csv.take() {
-            if let Err(e) = l.finish() {
-                self.alert(trf!("Messwerte zum Video unvollständig: {e}", e = e));
-            }
         }
     }
 
@@ -4048,7 +3911,14 @@ impl ThermoApp {
             chips.push((tr("⏸ STANDBILD").into(), ACCENT));
         }
         if let Some(v) = &self.video {
-            chips.push((trf!("● REC {time}", time = fmt_dur(v.started.elapsed().as_secs())), REC));
+            let mut t = trf!("● REC {time}", time = fmt_dur(v.started.elapsed().as_secs()));
+            if v.dropped > 0 {
+                t.push_str(&trf!(" · {frames} ausgelassen", frames = lang::pictures(v.dropped)));
+            }
+            chips.push((t, REC));
+        }
+        if let Some(n) = self.videos.left() {
+            chips.push((trf!("💾 Video wird fertig geschrieben ({frames})", frames = lang::pictures(n)), ACCENT));
         }
         if let Some(r) = &self.raw_rec {
             chips.push((trf!("● ROH {frames}", frames = lang::pictures(r.frames)), REC));
@@ -5803,6 +5673,7 @@ impl eframe::App for ThermoApp {
             // pictures still waiting can belong to the recording of an alarm
             self.event_tick(Instant::now(), false);
         }
+        self.video_tick();
         self.disk_tick();
         self.data_tick();
         let live = self.show_still();
@@ -5990,10 +5861,10 @@ impl eframe::App for ThermoApp {
     fn on_exit(&mut self) {
         self.can = None;
         self.stream = None;
-        self.stop_video();
         self.stop_raw_recording(tr("beendet"));
         self.stop_logger();
         self.end_event();
+        self.finish_videos();
         self.cancel_export(tr("Programm beendet"));
         self.end_alarms();
         self.data_tick(); // removes the note about running recordings
@@ -6669,7 +6540,7 @@ mod tests {
         app.log_every = 0.0;
         app.toggle_logger();
         app.toggle_video();
-        let files = [app.logger.as_ref().unwrap().0.path.clone(), app.video_csv.as_ref().unwrap().0.path.clone()];
+        let files = [app.logger.as_ref().unwrap().0.path.clone(), app.video_csv.as_ref().unwrap().path.clone()];
         for unit in [TempUnit::Celsius, TempUnit::Fahrenheit] {
             app.unit = unit;
             app.csv_german = unit == TempUnit::Celsius;
@@ -6677,7 +6548,7 @@ mod tests {
             app.process(&ctx);
         }
         app.toggle_logger();
-        app.toggle_video();
+        app.finish_videos();
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
             let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split(';').collect()).collect();
@@ -6685,6 +6556,35 @@ mod tests {
             assert_eq!(rows[1].len(), rows[0].len());
             assert_eq!(rows[1][2..], rows[2][2..], "gleiches Bild, gleiche Zahlen: {text}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pictures that waited while the window was busy: those from before the log began do not
+    /// belong into it, and a photo carries the time of its picture.
+    #[test]
+    fn waiting_pictures_and_their_time() {
+        let (mut app, dir) = measuring_app("wartende_bilder");
+        app.log_every = 0.0;
+        app.toggle_logger();
+        let began = Instant::now() - Duration::from_secs(20);
+        let lg = &mut app.logger.as_mut().unwrap().0;
+        lg.started = began;
+        let path = lg.path.clone();
+        for ms in [-80i64, -40, 0, 40] {
+            let by = Duration::from_millis(ms.unsigned_abs());
+            let at = if ms < 0 { began - by } else { began + by };
+            app.incoming_at(picture(), at);
+            app.measure_waiting();
+        }
+        app.toggle_logger();
+        let ms: Vec<String> = std::fs::read_to_string(path).unwrap().lines().skip(1).map(|l| l.split(';').nth(1).unwrap().to_string()).collect();
+        assert_eq!(ms, ["0", "40"]);
+        let ago = |t: chrono::DateTime<chrono::Local>| (chrono::Local::now() - t).num_milliseconds();
+        assert!((19_900..25_000).contains(&ago(app.picture_time())), "{}", ago(app.picture_time()));
+        // stopped now: the still picture keeps the time it was taken
+        app.set_frozen(true);
+        let time = app.still.as_ref().unwrap().time;
+        assert!((19_900..25_000).contains(&ago(time)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6840,6 +6740,43 @@ mod tests {
         assert_eq!(fmt_num(1.26, 1), "1.3");
         lang::set(lang::Lang::De);
         assert_eq!(limit_text(Some(Metric::Avg), true, "5,0 °C"), "Mittel über 5,0 °C");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pictures with everything burnt in, drawn by version 0.8.0: size and checksum.
+    #[test]
+    fn burnt_in_pictures_as_before() {
+        use chrono::TimeZone;
+        let (mut app, dir) = measuring_app("bild_wie_bisher");
+        let ctx = app.egui_ctx.clone();
+        app.add_tool(Shape::Circle { cx: 200.0, cy: 50.0, r: 18.0 });
+        app.add_tool(Shape::poly(&[(120.0, 20.0), (175.0, 30.0), (185.0, 75.0), (140.0, 90.0), (110.0, 60.0)]));
+        app.add_tool(Shape::Line { x0: 96.0, y0: 128.0, x1: 246.0, y1: 128.0 });
+        // a fixed time of day
+        let time = chrono::Local.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).unwrap();
+        app.still = app.frame.clone().map(|frame| Still { frame, time });
+        app.in_still = true;
+        let mut got = Vec::new();
+        for (scale, marks, look) in [(3, true, 0), (1, true, 1), (4, true, 2), (2, false, 3), (3, true, 4)] {
+            app.unit = if look == 1 { TempUnit::Fahrenheit } else { TempUnit::Celsius };
+            (app.iso_on, app.iso_mode, app.iso_to) = (look == 2, IsoMode::Below, 21.0);
+            (app.cap_labels, app.cap_scale, app.cap_info) = (look != 4, look != 3, look != 4);
+            app.spread = look == 3;
+            lang::set(if look == 2 { lang::Lang::En } else { lang::Lang::De });
+            app.process(&ctx);
+            let img = app.render_capture(scale, marks);
+            let sum = img.as_raw().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+            got.push((img.width(), img.height(), sum));
+        }
+        lang::set(lang::Lang::De);
+        let before = [
+            (867, 633, 10005548570271520445),
+            (312, 225, 12506965442479525913),
+            (1146, 839, 10213447336566139271),
+            (512, 429, 4813665144734865139),
+            (867, 576, 13156608454836229738),
+        ];
+        assert_eq!(got, before);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

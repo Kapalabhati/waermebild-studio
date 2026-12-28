@@ -8,7 +8,7 @@ use crate::lang::{tr, trf};
 use crate::sim::DemoScene;
 use crate::thermal::ThermalFrame;
 use eframe::egui;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -43,10 +43,46 @@ pub enum CamMsg {
     Error(String),
 }
 
+/// Pictures waiting for the window never need more memory than this: more than three minutes at
+/// 25 pictures per second. The window stands still e.g. while a file dialog is open.
+const MOST_WAITING: isize = 512_000_000;
+
+/// Counts the pictures on their way to the window.
+#[derive(Clone, Default)]
+pub struct Backlog(Arc<(AtomicIsize, AtomicUsize)>);
+
+impl Backlog {
+    fn size(f: &ThermalFrame) -> isize {
+        f.raw.len() as isize * 2
+    }
+
+    /// Is there room for one more? If not, it is left out.
+    pub fn admit(&self, f: &ThermalFrame) -> bool {
+        let (waiting, lost) = &*self.0;
+        if waiting.load(Ordering::Relaxed) + Self::size(f) > MOST_WAITING {
+            lost.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        waiting.fetch_add(Self::size(f), Ordering::Relaxed);
+        true
+    }
+
+    /// The window has taken a picture.
+    pub fn taken(&self, f: &ThermalFrame) {
+        self.0 .0.fetch_sub(Self::size(f), Ordering::Relaxed);
+    }
+
+    /// Pictures left out since this was asked last.
+    pub fn lost(&self) -> usize {
+        self.0 .1.swap(0, Ordering::Relaxed)
+    }
+}
+
 /// One long-lived thread owns the camera (Media Foundation must stay on one thread).
 pub struct CameraWorker {
     tx: Sender<CamCmd>,
     pub rx: Receiver<CamMsg>,
+    pub backlog: Backlog,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -54,11 +90,13 @@ impl CameraWorker {
     pub fn start(ctx: egui::Context) -> Self {
         let (tx, cmd_rx) = channel::<CamCmd>();
         let (msg_tx, rx) = channel::<CamMsg>();
+        let backlog = Backlog::default();
+        let count = backlog.clone();
         let handle = std::thread::Builder::new()
             .name("kamera".into())
-            .spawn(move || camera_thread(cmd_rx, msg_tx, ctx))
+            .spawn(move || camera_thread(cmd_rx, msg_tx, count, ctx))
             .ok();
-        Self { tx, rx, handle }
+        Self { tx, rx, backlog, handle }
     }
 
     /// Worker without a thread, for tests: commands arrive at the returned receiver and
@@ -67,7 +105,7 @@ impl CameraWorker {
     pub fn idle() -> (Self, Receiver<CamCmd>) {
         let (tx, cmds) = channel();
         let (_, rx) = channel();
-        (Self { tx, rx, handle: None }, cmds)
+        (Self { tx, rx, backlog: Backlog::default(), handle: None }, cmds)
     }
 
     pub fn send(&self, cmd: CamCmd) {
@@ -268,7 +306,7 @@ fn probe_devices() -> (Vec<DeviceInfo>, Vec<String>) {
     (out, errors)
 }
 
-fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
+fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, backlog: Backlog, ctx: egui::Context) {
     let mut cam: Option<AnyCam> = None;
     let mut errors = 0u32;
     loop {
@@ -336,7 +374,7 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
             match c.grab() {
                 Ok(f) => {
                     errors = 0;
-                    if tx.send(CamMsg::Frame(f, Instant::now())).is_err() {
+                    if backlog.admit(&f) && tx.send(CamMsg::Frame(f, Instant::now())).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -364,6 +402,7 @@ fn camera_thread(rx: Receiver<CamCmd>, tx: Sender<CamMsg>, ctx: egui::Context) {
 /// Demo source: renders the demo scene at 25 frames per second on its own thread.
 pub struct DemoSource {
     pub rx: Receiver<(ThermalFrame, Instant)>,
+    pub backlog: Backlog,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -373,6 +412,8 @@ impl DemoSource {
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let backlog = Backlog::default();
+        let count = backlog.clone();
         let handle = std::thread::Builder::new()
             .name("demo".into())
             .spawn(move || {
@@ -380,7 +421,7 @@ impl DemoSource {
                 let t0 = Instant::now();
                 while !stop2.load(Ordering::Relaxed) {
                     let f = scene.frame(t0.elapsed().as_secs_f64() + 90.0);
-                    if tx.send((f, Instant::now())).is_err() {
+                    if count.admit(&f) && tx.send((f, Instant::now())).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -388,7 +429,7 @@ impl DemoSource {
                 }
             })
             .ok();
-        Self { rx, stop, handle }
+        Self { rx, backlog, stop, handle }
     }
 }
 
@@ -416,6 +457,17 @@ mod tests {
         let old = d(1000, "Kamera", Some((1, 5)));
         assert_eq!(candidates(&old, vec![d(1000, "Kamera", Some((1, 9)))]).len(), 1);
         assert!(candidates(&old, vec![]).is_empty());
+    }
+
+    /// A file dialog that stays open over night must not fill the memory.
+    #[test]
+    fn waiting_pictures_are_limited() {
+        let b = Backlog::default();
+        let f = ThermalFrame { w: 4000, h: 2000, raw: vec![0; 8_000_000] };
+        let taken = (0..40).filter(|_| b.clone().admit(&f)).count();
+        assert_eq!((taken, b.lost(), b.lost()), (32, 8, 0));
+        b.taken(&f);
+        assert!(b.admit(&f) && !b.admit(&f) && b.lost() == 1);
     }
 
     #[test]

@@ -98,9 +98,9 @@ mod tests {
         let avi = dir.join("video ä.avi");
         let mut v = VideoRecorder::start(avi.clone(), 64, 48).unwrap();
         for _ in 0..5 {
-            v.push(RgbImage::from_pixel(64, 48, Rgb([1, 2, 3]))).unwrap();
+            v.push(crate::record::tests::shot(RgbImage::from_pixel(64, 48, Rgb([1, 2, 3])))).unwrap();
         }
-        v.finish().unwrap();
+        v.end().unwrap();
         // cut the end off, as if the program had stopped in the middle
         let len = std::fs::metadata(&avi).unwrap().len();
         OpenOptions::new().write(true).open(&avi).unwrap().set_len(len - 50).unwrap();

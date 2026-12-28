@@ -88,6 +88,7 @@ mit hellem und dunklem Design.
 - Rohdaten-Aufzeichnung (`.tcraw`) samt Emissionswerten und Messwerkzeugen, Temperatur-Tabelle pro Bild (`.csv`)
 - *neu in Version 0.9.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden; Rohdaten bei Alarm mit bis zu 60 Sekunden
   Vorlauf
+- *neu nach Version 0.9.0:* jedes Bild der Kamera im Video und in dessen Messwert-Datei, auch wenn das Fenster beschäftigt ist
 - fortlaufendes Temperatur-Protokoll als CSV
 - lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
 
@@ -217,7 +218,7 @@ src/
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
 ├── app/          alarm (Alarme), batch (viele Aufnahmen auswerten), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
 │                 export (Video/Bilder), full (Vollbild), gallery (Übersicht), known (ε aus Temperatur),
-│                 marks (Marken), rate (schnelle Änderung), scale (Farbskala), zoom (Vergrößern),
+│                 marks (Marken), rate (schnelle Änderung), scale (Farbskala), video (Videobilder), zoom (Vergrößern),
 │                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)
 ├── camera.rs     Kamera über den Windows-Kameratreiber (UVC) und Demo-Quelle
 ├── usbcam.rs     Kamera direkt per USB (libusbK/WinUSB)

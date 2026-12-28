@@ -174,7 +174,8 @@ impl ThermoApp {
                     return None;
                 }
             };
-            let started = chrono::Local::now() - chrono::Duration::from_std(now - first.0).unwrap_or_default();
+            // not counted from `now`: after a busy moment the picture of the alarm is an older one
+            let started = clock_at(first.0);
             let secs = (now - first.0).as_secs_f32();
             self.log(trf!("Alarm-Aufzeichnung gestartet, mit {secs} s Vorlauf: {path}", secs = fmt_num(secs, 0), path = out.path.display()));
             let values = self.measurement_file(Some(started));
@@ -380,6 +381,21 @@ mod tests {
         app.toggle_raw();
         let starts: Vec<u16> = files(&dir).iter().filter(|p| p.to_string_lossy().contains("alarm")).map(|p| numbers(p)[0].0).collect();
         assert_eq!(starts, [20, 70]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The window was busy: pictures from half a minute ago are only looked at now.
+    #[test]
+    fn beginning_is_noted_right_after_a_busy_moment() {
+        let (mut app, dir, now) = event_app("vorlauf_spaet");
+        let t0 = now - Duration::from_secs(30);
+        run(&mut app, t0, 0, 5, 20.0);
+        run(&mut app, t0, 5, 6, 60.0);
+        let p = app.event.path().unwrap();
+        let began = session::began(&session::read_values(&session::sidecar(&p)).unwrap()).unwrap();
+        // three seconds before the alarm, which was 25 s ago
+        let ago = (chrono::Local::now() - began).num_milliseconds();
+        assert!((27_000..32_000).contains(&ago), "{ago}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

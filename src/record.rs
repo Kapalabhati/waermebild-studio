@@ -1,13 +1,14 @@
 //! Saving: colour pictures (PNG), video (MJPEG-AVI), raw temperature recordings and CSV files.
 
-use crate::lang::{self, tr, trf};
+use crate::lang::{tr, trf};
 use crate::thermal::ThermalFrame;
 use eframe::egui::Color32;
 use image::{ImageBuffer, Rgb, RgbImage};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -923,16 +924,219 @@ fn part_path(first: &Path, n: u32) -> PathBuf {
     first.with_file_name(format!("{stem}_teil{n}.avi"))
 }
 
-/// Pictures waiting for the encoder; more are dropped instead of filling the memory.
-const VIDEO_QUEUE: usize = 50;
+/// Pictures waiting to be drawn and written never need more memory than this: more than ten
+/// seconds at 25 pictures per second. After that pictures are left out.
+const VIDEO_WAITING: usize = 64_000_000;
+/// The same for writing an opened recording, which waits instead.
+const EXPORT_WAITING: usize = 8_000_000;
 
-/// Video recording on a worker thread (JPEG encoding takes a few milliseconds per frame).
+/// One picture for a video. It is drawn on another thread, so it brings everything it needs.
+pub struct Shot {
+    /// when the picture was taken
+    pub at: Instant,
+    /// memory it needs until it is drawn
+    pub bytes: usize,
+    pub draw: Box<dyn FnOnce() -> RgbImage + Send>,
+    /// its line in the table of values
+    pub row: Vec<String>,
+}
+
+type Jpeg = Result<Vec<u8>, String>;
+
+struct Job {
+    bytes: usize,
+    draw: Box<dyn FnOnce() -> RgbImage + Send>,
+    done: Sender<Jpeg>,
+}
+
+enum Item {
+    /// from now on the lines of the pictures go into this table
+    Table(CsvLogger, CsvStyle),
+    /// `jpg`: the picture once it is drawn; `None` = left out, the one before is shown again
+    Picture { at: Instant, jpg: Option<Receiver<Jpeg>>, row: Vec<String> },
+}
+
+fn row_bytes(row: &[String]) -> usize {
+    128 + row.iter().map(|c| c.len() + std::mem::size_of::<String>()).sum::<usize>()
+}
+
+/// What is waiting right now.
+#[derive(Default)]
+struct Waiting {
+    bytes: AtomicUsize,
+    pictures: AtomicUsize,
+}
+
+/// Why a video ends early.
+enum Broken {
+    /// no more pictures, but the file is in order
+    Picture(String),
+    /// the file could not be written
+    File(std::io::Error),
+    /// the file is finished, and there is no new one to go on with
+    Closed(String),
+}
+
+/// Starts the threads that draw; they end when no more pictures can come.
+fn start_drawing(size: (u32, u32), waiting: &Arc<Waiting>) -> Result<Sender<Job>, String> {
+    let (tx, rx) = channel::<Job>();
+    let rx = Arc::new(Mutex::new(rx));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 3);
+    for _ in 0..threads {
+        let (rx, waiting) = (rx.clone(), waiting.clone());
+        let work = move || loop {
+            let Ok(Ok(job)) = rx.lock().map(|r| r.recv()) else { return };
+            let img = (job.draw)();
+            let jpg = if img.dimensions() == size {
+                let mut jpg = Vec::with_capacity(64 * 1024);
+                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88);
+                enc.encode(img.as_raw(), size.0, size.1, image::ExtendedColorType::Rgb8).map(|_| jpg).map_err(|e| e.to_string())
+            } else {
+                Err(tr("Bildgröße geändert").into())
+            };
+            waiting.bytes.fetch_add(jpg.as_ref().map_or(0, |j| j.len()), Ordering::Relaxed);
+            waiting.bytes.fetch_sub(job.bytes, Ordering::Relaxed);
+            let _ = job.done.send(jpg);
+        };
+        std::thread::Builder::new().name("videobild".into()).spawn(work).map_err(|e| e.to_string())?;
+    }
+    Ok(tx)
+}
+
+/// Writes the pictures and their lines of values one after the other.
+struct VideoWriter {
+    avi: AviWriter,
+    /// file of the first part, and the one being written
+    first: PathBuf,
+    current: PathBuf,
+    size: (u32, u32),
+    max_part: u64,
+    fixed_fps: Option<f64>,
+    parts: Arc<Mutex<Vec<PathBuf>>>,
+    /// times of the first and the last picture in this file
+    span: Option<(Instant, Instant)>,
+    saved: Instant,
+    /// the picture written last
+    jpg: Vec<u8>,
+    table: Option<(CsvLogger, CsvStyle)>,
+    table_error: Arc<Mutex<Option<String>>>,
+}
+
+/// Completes a file after a write error, as far as possible; returns the text for the user.
+fn rescued(file: &Path, e: std::io::Error) -> String {
+    match repair_avi(file) {
+        Ok(n) => trf!("{e} – die ersten {n} Bilder von {file} sind erhalten", e = io_text(e), n = n, file = file.display()),
+        Err(_) => io_text(e),
+    }
+}
+
+impl VideoWriter {
+    /// Pictures per second from the times the pictures were taken, not from the time they are
+    /// written. `next` = time of the picture after the last one of this file.
+    fn fps(&self, next: Option<Instant>) -> f64 {
+        if let Some(f) = self.fixed_fps {
+            return f;
+        }
+        let n = self.avi.index.len();
+        let Some((begin, last)) = self.span else { return 25.0 };
+        let steps = if next.is_some() { n } else { n.saturating_sub(1) };
+        let secs = next.unwrap_or(last).saturating_duration_since(begin).as_secs_f64();
+        if steps > 0 && secs > 0.2 {
+            steps as f64 / secs
+        } else {
+            25.0
+        }
+    }
+
+    fn table_failed(&mut self, e: String) {
+        self.table = None;
+        if let Ok(mut t) = self.table_error.lock() {
+            *t = Some(e);
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Item>, waiting: &Waiting) -> Result<(), String> {
+        let r = self.write_all(rx, waiting);
+        if let Some(Err(e)) = self.table.take().map(|t| t.0.finish()) {
+            self.table_failed(e);
+        }
+        let fps = self.fps(None);
+        let close = |avi: AviWriter| avi.finish(fps).map_err(|e| rescued(&self.current, e));
+        match r {
+            Ok(()) => close(self.avi),
+            Err(Broken::Picture(e)) => close(self.avi).and(Err(e)),
+            Err(Broken::File(e)) => {
+                self.avi.abandon();
+                Err(rescued(&self.current, e))
+            }
+            Err(Broken::Closed(e)) => Err(e),
+        }
+    }
+
+    fn write_all(&mut self, rx: Receiver<Item>, waiting: &Waiting) -> Result<(), Broken> {
+        for item in rx {
+            let (at, jpg, row) = match item {
+                Item::Table(log, style) => {
+                    self.table = Some((log, style));
+                    continue;
+                }
+                Item::Picture { at, jpg, row } => (at, jpg, row),
+            };
+            let mut bytes = row_bytes(&row);
+            if let Some(jpg) = jpg {
+                self.jpg = jpg.recv().unwrap_or_else(|_| Err(tr("Video-Thread abgestürzt").into())).map_err(Broken::Picture)?;
+                bytes += self.jpg.len();
+            }
+            if !self.avi.index.is_empty() && self.avi.total() + self.jpg.len() as u64 + 32 > self.max_part {
+                self.next_part(at)?;
+            }
+            self.avi.push_jpeg(&self.jpg).map_err(Broken::File)?;
+            self.span = Some((self.span.map_or(at, |s| s.0), at));
+            if self.saved.elapsed() >= AVI_CHECKPOINT {
+                self.saved = Instant::now();
+                let fps = self.fps(None);
+                self.avi.checkpoint(fps).map_err(Broken::File)?;
+            }
+            if let Some(Err(e)) = self.table.as_mut().map(|(log, style)| log.row(&row, style)) {
+                self.table_failed(e);
+            }
+            waiting.bytes.fetch_sub(bytes, Ordering::Relaxed);
+            waiting.pictures.fetch_sub(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Finishes the file and goes on in a new one, whose first picture was taken at `at`.
+    fn next_part(&mut self, at: Instant) -> Result<(), Broken> {
+        let name = part_path(&self.first, self.parts.lock().map_or(1, |p| p.len() as u32) + 1);
+        // without a new file the old one is closed as usual
+        let new = AviWriter::create(&name, self.size.0, self.size.1).map_err(Broken::Picture)?;
+        let fps = self.fps(Some(at));
+        if let Err(e) = std::mem::replace(&mut self.avi, new).finish(fps) {
+            let _ = std::fs::remove_file(&name); // nothing in it
+            return Err(Broken::Closed(rescued(&self.current, e)));
+        }
+        if let Ok(mut p) = self.parts.lock() {
+            p.push(name.clone());
+        }
+        (self.current, self.span, self.saved) = (name, None, Instant::now());
+        Ok(())
+    }
+}
+
+/// Video recording in the background. A few threads draw the pictures and pack them as JPEG,
+/// one more writes them in the right order, each together with its line of values.
 pub struct VideoRecorder {
     /// `None` once the recording was closed
-    tx: Option<SyncSender<RgbImage>>,
+    tx: Option<(Sender<Job>, Sender<Item>)>,
     handle: Option<JoinHandle<Result<(), String>>>,
+    waiting: Arc<Waiting>,
+    /// memory for waiting pictures
+    pub limit: usize,
     /// All files of this video, the one being written last.
     parts: Arc<Mutex<Vec<PathBuf>>>,
+    table_error: Arc<Mutex<Option<String>>>,
+    /// Pictures of the video, also those that show the one before again.
     pub frames: u64,
     /// Pictures left out because the computer was too slow.
     pub dropped: u64,
@@ -945,126 +1149,125 @@ impl VideoRecorder {
         Self::start_with(path, w, h, AVI_MAX_PART, None)
     }
 
-    /// Video with a given speed instead of the time the pictures arrive.
+    /// Video with a given speed instead of the times of the pictures.
     pub fn start_fixed(path: PathBuf, w: u32, h: u32, fps: f64) -> Result<Self, String> {
         Self::start_with(path, w, h, AVI_MAX_PART, Some(fps))
     }
 
-    #[cfg(test)]
-    fn start_split(path: PathBuf, w: u32, h: u32, max_part: u64) -> Result<Self, String> {
-        Self::start_with(path, w, h, max_part, None)
-    }
-
     fn start_with(path: PathBuf, w: u32, h: u32, max_part: u64, fixed_fps: Option<f64>) -> Result<Self, String> {
-        let avi = AviWriter::create(&path, w, h)?;
-        let (tx, rx) = sync_channel::<RgbImage>(VIDEO_QUEUE);
+        let waiting = Arc::new(Waiting::default());
         let parts = Arc::new(Mutex::new(vec![path.clone()]));
-        let parts2 = parts.clone();
-        let handle = std::thread::Builder::new()
-            .name("video".into())
-            .spawn(move || -> Result<(), String> {
-                let mut avi = avi;
-                let mut current = path.clone();
-                let mut t0 = Instant::now();
-                let mut saved = Instant::now();
-                let fps = |n: usize, t0: Instant| {
-                    if let Some(f) = fixed_fps {
-                        return f;
-                    }
-                    let secs = t0.elapsed().as_secs_f64();
-                    if secs > 0.2 {
-                        n as f64 / secs
-                    } else {
-                        25.0
-                    }
-                };
-                // after a write error: keep what is on the disk playable
-                let rescue = |avi: AviWriter, file: &Path, e: std::io::Error| -> Result<(), String> {
-                    avi.abandon();
-                    Err(match repair_avi(file) {
-                        Ok(n) => trf!("{e} – die ersten {n} Bilder von {file} sind erhalten", e = io_text(e), n = n, file = file.display()),
-                        Err(_) => io_text(e),
-                    })
-                };
-                while let Ok(img) = rx.recv() {
-                    if img.width() != w || img.height() != h {
-                        continue;
-                    }
-                    let mut jpg = Vec::with_capacity(64 * 1024);
-                    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88);
-                    enc.encode(img.as_raw(), w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
-                    if !avi.index.is_empty() && avi.total() + jpg.len() as u64 + 32 > max_part {
-                        let next = part_path(&path, parts2.lock().unwrap().len() as u32 + 1);
-                        let f = fps(avi.index.len(), t0);
-                        avi.finish(f).map_err(io_text)?;
-                        avi = AviWriter::create(&next, w, h)?;
-                        parts2.lock().unwrap().push(next.clone());
-                        current = next;
-                        t0 = Instant::now();
-                        saved = Instant::now();
-                    }
-                    if let Err(e) = avi.push_jpeg(&jpg) {
-                        return rescue(avi, &current, e);
-                    }
-                    if saved.elapsed() >= AVI_CHECKPOINT {
-                        saved = Instant::now();
-                        if let Err(e) = avi.checkpoint(fps(avi.index.len(), t0)) {
-                            return rescue(avi, &current, e);
-                        }
-                    }
-                }
-                let f = fps(avi.index.len(), t0);
-                match avi.finish(f) {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(match repair_avi(&current) {
-                        Ok(n) => trf!("{e} – {n} sind erhalten", e = io_text(e), n = lang::pictures(n)),
-                        Err(_) => io_text(e),
-                    }),
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self { tx: Some(tx), handle: Some(handle), parts, frames: 0, dropped: 0, started: Instant::now(), size: (w, h) })
+        let table_error = Arc::new(Mutex::new(None));
+        let writer = VideoWriter {
+            avi: AviWriter::create(&path, w, h)?,
+            first: path.clone(),
+            current: path,
+            size: (w, h),
+            max_part,
+            fixed_fps,
+            parts: parts.clone(),
+            span: None,
+            saved: Instant::now(),
+            jpg: Vec::new(),
+            table: None,
+            table_error: table_error.clone(),
+        };
+        let jobs = start_drawing((w, h), &waiting)?;
+        let (items, rx) = channel();
+        let w2 = waiting.clone();
+        let handle = std::thread::Builder::new().name("video".into()).spawn(move || writer.run(rx, &w2)).map_err(|e| e.to_string())?;
+        Ok(Self {
+            tx: Some((jobs, items)),
+            handle: Some(handle),
+            waiting,
+            limit: VIDEO_WAITING,
+            parts,
+            table_error,
+            frames: 0,
+            dropped: 0,
+            started: Instant::now(),
+            size: (w, h),
+        })
     }
 
     pub fn parts(&self) -> Vec<PathBuf> {
         self.parts.lock().map(|p| p.clone()).unwrap_or_default()
     }
 
-    /// An error means the recording has ended (its reason is the text).
-    pub fn push(&mut self, img: RgbImage) -> Result<(), String> {
-        let Some(tx) = &self.tx else { return Err(tr("Video ist beendet").into()) };
-        match tx.try_send(img) {
-            Ok(()) => self.frames += 1,
-            Err(TrySendError::Full(_)) => self.dropped += 1,
-            Err(TrySendError::Disconnected(_)) => {
-                self.join()?;
-                return Err(tr("Video-Thread beendet").into());
-            }
+    /// Pictures not written yet.
+    pub fn left(&self) -> usize {
+        self.waiting.pictures.load(Ordering::Relaxed)
+    }
+
+    /// From now on the table gets one line for each picture of the video.
+    pub fn add_table(&mut self, log: CsvLogger, style: CsvStyle) {
+        if let Some((_, items)) = &self.tx {
+            let _ = items.send(Item::Table(log, style));
         }
+    }
+
+    /// Why the table of values ended early (told once). The video goes on without it.
+    pub fn table_error(&self) -> Option<String> {
+        self.table_error.lock().ok()?.take()
+    }
+
+    /// Takes a picture without waiting. If too much is waiting already it is left out: the
+    /// video shows the one before again, and its line of values stays, so that both keep the
+    /// right time. An error means the recording has ended (its reason is the text).
+    pub fn push(&mut self, s: Shot) -> Result<(), String> {
+        let bytes = self.waiting.bytes.load(Ordering::Relaxed);
+        if bytes > 2 * self.limit && !self.is_finished() {
+            // the drive has not taken anything for many minutes: not even room for the lines
+            self.dropped += 1;
+            return Ok(());
+        }
+        let draw = self.frames == 0 || bytes + s.bytes <= self.limit;
+        self.send(s, draw)?;
+        self.dropped += !draw as u64;
         Ok(())
     }
 
-    /// Like `push`, but waits for the encoder instead of leaving a picture out.
-    pub fn push_wait(&mut self, img: RgbImage) -> Result<(), String> {
-        let Some(tx) = &self.tx else { return Err(tr("Video ist beendet").into()) };
-        if tx.send(img).is_err() {
-            self.join()?;
+    /// Like `push`, but waits instead of leaving a picture out.
+    pub fn push_wait(&mut self, s: Shot) -> Result<(), String> {
+        while self.waiting.bytes.load(Ordering::Relaxed) > EXPORT_WAITING && !self.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.send(s, true)
+    }
+
+    fn send(&mut self, s: Shot, draw: bool) -> Result<(), String> {
+        let Some((jobs, items)) = &self.tx else { return Err(tr("Video ist beendet").into()) };
+        let (done, jpg) = channel();
+        self.waiting.bytes.fetch_add(row_bytes(&s.row) + if draw { s.bytes } else { 0 }, Ordering::Relaxed);
+        self.waiting.pictures.fetch_add(1, Ordering::Relaxed);
+        if items.send(Item::Picture { at: s.at, jpg: draw.then_some(jpg), row: s.row }).is_err() {
+            self.end()?;
             return Err(tr("Video-Thread beendet").into());
+        }
+        if draw {
+            let _ = jobs.send(Job { bytes: s.bytes, draw: s.draw, done });
         }
         self.frames += 1;
         Ok(())
     }
 
-    fn join(&mut self) -> Result<(), String> {
-        self.tx = None; // the thread ends when all waiting pictures are written
+    /// No more pictures; those waiting are still written.
+    pub fn close(&mut self) {
+        self.tx = None;
+    }
+
+    /// Is everything written, or has the recording failed?
+    pub fn is_finished(&self) -> bool {
+        self.handle.as_ref().is_none_or(|h| h.is_finished())
+    }
+
+    /// Closes the video and waits until everything is written.
+    pub fn end(&mut self) -> Result<(), String> {
+        self.close();
         match self.handle.take() {
             Some(h) => h.join().map_err(|_| tr("Video-Thread abgestürzt").to_string())?,
             None => Ok(()),
         }
-    }
-
-    pub fn finish(mut self) -> Result<(), String> {
-        self.join()
     }
 }
 
@@ -1080,7 +1283,7 @@ pub fn open_folder(path: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1361,6 +1564,11 @@ mod tests {
         assert!(load(&[0xFF; 100]).is_err());
     }
 
+    /// A picture that is ready.
+    pub fn shot(img: RgbImage) -> Shot {
+        Shot { at: Instant::now(), bytes: img.as_raw().len(), draw: Box::new(move || img), row: Vec::new() }
+    }
+
     fn check_avi(p: &Path, frames: u32) {
         let data = std::fs::read(p).unwrap();
         let at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as usize;
@@ -1380,12 +1588,191 @@ mod tests {
     }
 
     fn record_video(p: &Path, frames: u8, max_part: u64) -> Vec<PathBuf> {
-        let mut v = VideoRecorder::start_split(p.to_path_buf(), 64, 48, max_part).unwrap();
+        let mut v = VideoRecorder::start_with(p.to_path_buf(), 64, 48, max_part, None).unwrap();
         for i in 0..frames {
-            v.push(RgbImage::from_pixel(64, 48, Rgb([i * 20, 100, 200]))).unwrap();
+            v.push(shot(RgbImage::from_pixel(64, 48, Rgb([i * 20, 100, 200])))).unwrap();
         }
-        let _ = v.join();
+        v.end().unwrap();
         v.parts()
+    }
+
+    /// Speed and pictures (JPEG) of a finished video.
+    pub fn avi_pictures(p: &Path) -> (f64, Vec<Vec<u8>>) {
+        let data = std::fs::read(p).unwrap();
+        let at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+        let n = at(48);
+        check_avi(p, n as u32);
+        let idx = 220 + at(216);
+        let pictures = (0..n).map(|i| {
+            let chunk = 220 + at(idx + 8 + i * 16 + 8);
+            data[chunk + 8..chunk + 8 + at(chunk + 4)].to_vec()
+        });
+        (at(132) as f64 / at(128) as f64, pictures.collect())
+    }
+
+    fn line(i: usize) -> Vec<String> {
+        vec![i.to_string()]
+    }
+
+    fn logger(p: &Path) -> (CsvLogger, CsvStyle) {
+        let style = CsvStyle { german: false };
+        (CsvLogger::create(p.to_path_buf(), &["n".to_string()], &style).unwrap(), style)
+    }
+
+    /// The table has the lines 0 to n - 1.
+    fn check_lines(p: &Path, n: usize) {
+        let text = std::fs::read_to_string(p).unwrap();
+        assert_eq!(text.lines().skip(1).map(|l| l.parse().unwrap()).collect::<Vec<usize>>(), (0..n).collect::<Vec<_>>());
+    }
+
+    fn grey(v: u8) -> RgbImage {
+        RgbImage::from_pixel(64, 48, Rgb([v, v, v]))
+    }
+
+    fn grey_of(jpg: &[u8]) -> u8 {
+        image::load_from_memory(jpg).unwrap().to_rgb8().get_pixel(5, 5)[0]
+    }
+
+    /// Drawing takes longer than the pictures take to arrive: the memory stays limited, and
+    /// where one is left out the one before stays, so that picture, line and time still agree.
+    #[test]
+    fn slow_drawing_leaves_pictures_out() {
+        let dir = test_dir("video_langsam");
+        let (p, csv) = (dir.join("a.avi"), dir.join("a.csv"));
+        let mut v = VideoRecorder::start(p.clone(), 64, 48).unwrap();
+        v.limit = 20_000;
+        let (log, style) = logger(&csv);
+        v.add_table(log, style);
+        let base = Instant::now();
+        // drawing stands still during the pictures 0 to 39 and 60 to 99, and keeps up in between
+        let drawn = Arc::new(AtomicUsize::new(0));
+        for i in 0..100u64 {
+            let open = drawn.clone();
+            let draw = Box::new(move || {
+                while open.load(Ordering::Relaxed) <= i as usize {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                grey(i as u8 * 2)
+            });
+            if i == 40 {
+                assert!((25..40).contains(&v.dropped), "{}", v.dropped);
+            }
+            if (40..=60).contains(&i) {
+                drawn.store(60, Ordering::Relaxed);
+                while v.left() > 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            v.push(Shot { at: base + Duration::from_millis(i * 100), bytes: 2000, draw, row: line(i as usize) }).unwrap();
+            assert!(v.waiting.bytes.load(Ordering::Relaxed) <= 40_000);
+        }
+        assert!((50..80).contains(&v.dropped) && v.frames == 100, "{} {}", v.dropped, v.frames);
+        let dropped = v.dropped as usize;
+        drawn.store(100, Ordering::Relaxed);
+        v.end().unwrap();
+        assert_eq!((v.left(), v.waiting.bytes.load(Ordering::Relaxed)), (0, 0));
+        let (fps, pictures) = avi_pictures(&p);
+        assert_eq!((fps, pictures.len()), (10.0, 100));
+        check_lines(&csv, 100);
+        let values: Vec<usize> = pictures.iter().map(|j| (grey_of(j) as usize + 1) / 2).collect();
+        assert!(values.iter().enumerate().all(|(i, v)| *v <= i + 1), "nie ein späteres Bild: {values:?}");
+        assert!(values.is_sorted());
+        assert_eq!(pictures.windows(2).filter(|p| p[0] == p[1]).count(), dropped);
+    }
+
+    /// Parts of a long video have the speed of their own pictures.
+    #[test]
+    fn speed_comes_from_the_times_of_the_pictures() {
+        let dir = test_dir("video_tempo");
+        record_video(&dir.join("eins.avi"), 5, AVI_MAX_PART);
+        let five = std::fs::metadata(dir.join("eins.avi")).unwrap().len();
+        let mut v = VideoRecorder::start_with(dir.join("a.avi"), 64, 48, five + 40, None).unwrap();
+        let base = Instant::now();
+        let mut t = 0;
+        for i in 0..10u8 {
+            v.push(Shot { at: base + Duration::from_millis(t), ..shot(RgbImage::from_pixel(64, 48, Rgb([i * 20, 100, 200]))) }).unwrap();
+            t += if i < 5 { 100 } else { 200 };
+        }
+        v.end().unwrap();
+        let fps: Vec<f64> = v.parts().iter().map(|p| avi_pictures(p).0).collect();
+        assert_eq!(fps, [10.0, 5.0]);
+    }
+
+    fn broken_writer(p: &Path, avi: File) -> VideoWriter {
+        VideoWriter {
+            avi: AviWriter { out: BufWriter::with_capacity(16, avi), index: Vec::new(), pos: AVI_HEADER, max_size: 0 },
+            first: p.to_path_buf(),
+            current: p.to_path_buf(),
+            size: (64, 48),
+            max_part: AVI_MAX_PART,
+            fixed_fps: None,
+            parts: Arc::new(Mutex::new(vec![p.to_path_buf()])),
+            span: None,
+            saved: Instant::now(),
+            jpg: Vec::new(),
+            table: None,
+            table_error: Arc::default(),
+        }
+    }
+
+    /// A drive that takes nothing more ends the video with a reason; a table that cannot be
+    /// written does not disturb the pictures.
+    #[test]
+    fn write_errors_of_a_video() {
+        let dir = test_dir("video_fehler");
+        let p = dir.join("a.avi");
+        record_video(&p, 3, AVI_MAX_PART);
+        let good = std::fs::read(&p).unwrap();
+        // opened for reading only: refuses every write, like a full drive
+        let writer = broken_writer(&p, File::open(&p).unwrap());
+        let (tx, rx) = channel();
+        let mut v = VideoRecorder::start(dir.join("b.avi"), 64, 48).unwrap();
+        v.tx.as_mut().unwrap().1 = tx;
+        v.handle = Some(std::thread::spawn(move || writer.run(rx, &Waiting::default())));
+        let mut failed = None;
+        for i in 0..500 {
+            if let Err(e) = v.push(shot(grey(i as u8))) {
+                failed = Some(e);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(failed.unwrap().contains("die ersten 3 Bilder"));
+        assert!(v.push(shot(grey(0))).is_err() && v.is_finished());
+        assert_eq!(std::fs::read(&p).unwrap(), good, "was da ist, bleibt lesbar");
+
+        let mut v = VideoRecorder::start(dir.join("c.avi"), 64, 48).unwrap();
+        let log = CsvLogger { out: BufWriter::with_capacity(4, File::open(&p).unwrap()), path: p, rows: 0, started: Instant::now(), flushed: Instant::now() };
+        v.add_table(log, CsvStyle { german: true });
+        for i in 0..5 {
+            v.push(Shot { row: vec!["lange Zeile".into()], ..shot(grey(i)) }).unwrap();
+        }
+        v.end().unwrap();
+        assert!(v.table_error().is_some() && v.table_error().is_none(), "einmal melden");
+        check_avi(&dir.join("c.avi"), 5);
+    }
+
+    /// If drawing itself fails, everything before it is kept.
+    #[test]
+    fn crash_while_drawing_keeps_the_rest() {
+        let dir = test_dir("video_absturz");
+        let (p, csv) = (dir.join("a.avi"), dir.join("a.csv"));
+        let mut v = VideoRecorder::start(p.clone(), 64, 48).unwrap();
+        let (log, style) = logger(&csv);
+        v.add_table(log, style);
+        for i in 0..3 {
+            v.push(Shot { row: line(i), ..shot(grey(9)) }).unwrap();
+        }
+        let _ = v.push(Shot { draw: Box::new(|| panic!("Absicht")), ..shot(grey(9)) });
+        assert!(v.end().unwrap_err().contains("abgestürzt"));
+        check_avi(&p, 3);
+        check_lines(&csv, 3);
+        // the same for a picture of another size
+        let mut v = VideoRecorder::start(dir.join("b.avi"), 64, 48).unwrap();
+        v.push(shot(grey(1))).unwrap();
+        let _ = v.push(shot(RgbImage::new(48, 64)));
+        assert!(v.end().is_err());
+        check_avi(&dir.join("b.avi"), 1);
     }
 
     #[test]

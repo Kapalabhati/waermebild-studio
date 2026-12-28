@@ -1,8 +1,6 @@
 //! Text and legends burnt into saved pictures and videos: value labels next to the
 //! measuring tools, a colour scale with temperatures and an info strip with date/time.
 
-use crate::lang::decimal;
-
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
 use eframe::egui::Color32;
 use image::{Rgb, RgbImage};
@@ -151,6 +149,8 @@ pub struct ColorScale<'a> {
     pub lo: f32,
     pub hi: f32,
     pub unit: &'static str,
+    /// decimal comma; not asked for while drawing, because the language can change meanwhile
+    pub comma: bool,
 }
 
 pub struct Annotations<'a> {
@@ -183,8 +183,29 @@ fn nice_step(range: f32, target: f32) -> f32 {
     k * mag
 }
 
-fn fmt(v: f32, d: usize) -> String {
-    decimal(format!("{:.*}", d, v))
+fn fmt(v: f32, d: usize, comma: bool) -> String {
+    let t = format!("{:.*}", d, v);
+    if comma {
+        t.replace('.', ",")
+    } else {
+        t
+    }
+}
+
+/// Width of the colour scale: room for e.g. "-888,8" so the size never changes.
+fn scale_width(px: f32) -> u32 {
+    (px * 0.6 + (px * 0.9).round() + px * 0.4 + text_width("-888,8", px) + px * 0.5).ceil() as u32
+}
+
+/// Height of a line and of the whole info strip.
+fn info_height(px: f32) -> (f32, u32) {
+    let line = (px * 1.35).round();
+    (line, (2.0 * line + px * 0.5).ceil() as u32)
+}
+
+/// Size of a picture after `annotate`.
+pub fn annotated_size((w, h): (u32, u32), px: f32, scale: bool, info: bool) -> (u32, u32) {
+    (w + if scale { scale_width(px) } else { 0 }, h + if info { info_height(px).1 } else { 0 })
 }
 
 /// Adds labels, colour scale and info strip. The output size depends only on the
@@ -194,19 +215,10 @@ pub fn annotate(mut img: RgbImage, px: f32, ann: &Annotations) -> RgbImage {
     let (iw, ih) = img.dimensions();
     let bg = Rgb([16, 16, 20]);
 
-    // ---- colour scale on the right
-    let side_w = if ann.scale.is_some() {
-        let bar_w = (px * 0.9).round();
-        // fixed width: room for e.g. "-888,8" so the size never changes
-        (px * 0.6 + bar_w + px * 0.4 + text_width("-888,8", px) + px * 0.5).ceil() as u32
-    } else {
-        0
-    };
-    // ---- info strip at the bottom
-    let line_h = (px * 1.35).round();
-    let info_h = if ann.info.is_some() { (2.0 * line_h + px * 0.5).ceil() as u32 } else { 0 };
-
-    let mut out = RgbImage::from_pixel(iw + side_w, ih + info_h, bg);
+    let line_h = info_height(px).0;
+    // colour scale on the right, info strip at the bottom
+    let (ow, oh) = annotated_size((iw, ih), px, ann.scale.is_some(), ann.info.is_some());
+    let mut out = RgbImage::from_pixel(ow, oh, bg);
     image::imageops::overlay(&mut out, &img, 0, 0);
 
     if let Some(sc) = &ann.scale {
@@ -238,18 +250,18 @@ pub fn annotate(mut img: RgbImage, px: f32, ann: &Annotations) -> RgbImage {
         while v < sc.hi {
             let y = y_of(v);
             if (y - top).abs() > px * 1.2 && (y - bot).abs() > px * 1.2 {
-                tick(&mut out, y, &fmt(v, d.max(if step < 1.0 { 1 } else { 0 })), grey);
+                tick(&mut out, y, &fmt(v, d.max(if step < 1.0 { 1 } else { 0 }), sc.comma), grey);
             }
             v += step;
         }
-        tick(&mut out, top, &fmt(sc.hi, 1), white);
-        tick(&mut out, bot, &fmt(sc.lo, 1), white);
+        tick(&mut out, top, &fmt(sc.hi, 1, sc.comma), white);
+        tick(&mut out, bot, &fmt(sc.lo, 1, sc.comma), white);
     }
 
     if let Some([l1, r1, l2]) = &ann.info {
         let y0 = ih as f32 + px * 0.25;
         let x0 = px * 0.5;
-        let full = (iw + side_w) as f32;
+        let full = ow as f32;
         draw_text(&mut out, x0, y0, l1, px, Color32::WHITE);
         let rw = text_width(r1, px);
         if x0 + text_width(l1, px) + px + rw < full - x0 {
@@ -270,7 +282,7 @@ mod tests {
         let mk = |lo: f32, hi: f32, t: &str| {
             let ann = Annotations {
                 labels: vec![Label { x: 10.0, y: 10.0, anchor: Anchor::Point, text: t.into(), color: Color32::WHITE }],
-                scale: Some(ColorScale { lut: &lut, lo, hi, unit: "°C" }),
+                scale: Some(ColorScale { lut: &lut, lo, hi, unit: "°C", comma: true }),
                 info: Some([t.into(), "ε 0,95".into(), t.into()]),
             };
             annotate(RgbImage::new(512, 384), font_px(2), &ann).dimensions()
@@ -278,5 +290,7 @@ mod tests {
         assert_eq!(mk(20.0, 30.0, "a"), mk(-20.0, 400.0, "ein langer Text mit 123,4 °C"));
         let d = mk(20.0, 30.0, "a");
         assert!(d.0 > 512 && d.1 > 384);
+        assert_eq!(annotated_size((512, 384), font_px(2), true, true), d);
+        assert_eq!(annotated_size((512, 384), font_px(2), false, false), (512, 384));
     }
 }
