@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Funktionsumfang
 
-Stand: Dezember 2026, Version 0.9.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
+Stand: Dezember 2026, Version 0.10.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
 **86 Funktionen: 82 vorhanden, 4 teilweise, 0 offen.**
 
@@ -83,7 +83,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Rohdaten und Temperatur-Tabelle zum Foto | Vorhanden | |
 | Intervall-Fotos | Vorhanden | eigener Ordner je Serie |
 | Video (AVI/MJPEG) mit Messwert-CSV | Vorhanden | Teilung vor 2 GB |
-| Jedes Bild im Video und in seiner Messwert-CSV | Vorhanden | neu nach Version 0.9.0; `video.rs`, gezeichnet wird neben dem Fenster in eigenen Fäden; ausgelassene Bilder werden gemeldet |
+| Jedes Bild im Video und in seiner Messwert-CSV | Vorhanden | neu in Version 0.10.0; `video.rs`, gezeichnet wird neben dem Fenster in eigenen Fäden; ausgelassene Bilder werden gemeldet |
 | Rohdaten-Aufzeichnung | Vorhanden | `.tcraw` |
 | Zeitraffer für Rohdaten | Vorhanden | ab Version 0.9.0; ein Bild alle 0 bis 3600 s, ab Werk jedes Bild |
 | Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Vorhanden | Begleitdatei `.tcraw.txt`; ältere Aufnahmen bleiben lesbar |

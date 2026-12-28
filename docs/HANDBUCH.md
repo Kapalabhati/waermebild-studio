@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.9.0 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.10.0 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
@@ -551,7 +551,7 @@ erste sofort. Alles liegt in einer einzigen Datei, jedes Bild mit seiner Zeit. M
 etwa 140 MB. Was zwischen zwei Bildern geschieht, fehlt in der Datei; Alarme, Verlauf und Protokoll arbeiten weiter mit jedem
 Bild. Der Abstand lässt sich nur vor der Aufnahme ändern. Beim Abspielen helfen die Geschwindigkeiten 60× und 600×.
 
-**Video: jedes Bild** (*neu nach Version 0.9.0*): Das Video enthält jedes Bild der Kamera, auch wenn das Fenster gerade
+**Video: jedes Bild** (*neu in Version 0.10.0*): Das Video enthält jedes Bild der Kamera, auch wenn das Fenster gerade
 beschäftigt ist, und die Messwert-Datei zu jedem Bild eine Zeile. Uhrzeit und Geschwindigkeit richten sich nach der Zeit der
 Aufnahme, nicht nach der des Zeichnens.
 
@@ -887,7 +887,7 @@ Ja, nur die Anzeige steht.
 
 **Gehen Messwerte verloren, wenn der PC viel zu tun hat?**
 Nein (*neu in Version 0.9.0*). Bilder, die inzwischen ankommen, werden nachgeholt und mit ihrer eigenen Zeit gemessen: für
-Alarme, Verlauf, Protokoll und Rohdaten, *neu nach Version 0.9.0* auch für Videos und deren Messwert-Datei
+Alarme, Verlauf, Protokoll und Rohdaten, *neu in Version 0.10.0* auch für Videos und deren Messwert-Datei
 ([9.2](#92-einstellungen-im-reiter-aufnahme)). Grenzen gibt es nur, wenn das Fenster lange stillsteht, zum Beispiel weil ein
 Dateidialog offen bleibt: Nach mehr als zehn Sekunden können Bilder im Video fehlen, nach gut drei Minuten auch in allem
 anderen. Das Programm meldet beides.

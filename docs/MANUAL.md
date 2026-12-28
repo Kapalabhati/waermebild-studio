@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.9.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.10.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and
@@ -548,7 +548,7 @@ one at once. Everything is in a single file, each frame with its time. With 10 s
 140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
 can only be changed before recording. The speeds 60× and 600× help with playback.
 
-**Video: every frame** (*new after version 0.9.0*): The video contains every frame of the camera, even while the window is busy,
+**Video: every frame** (*new in version 0.10.0*): The video contains every frame of the camera, even while the window is busy,
 and the file with the measurements has one row for each frame. Time of day and speed follow the time the frame was taken, not
 the time it was drawn.
 
@@ -880,7 +880,7 @@ Yes, only the display stands still.
 
 **Are measurements lost when the PC is busy?**
 No (*new in version 0.9.0*). Frames that arrive in the meantime are caught up on and measured with their own time: for
-alarms, chart, log and raw data, *new after version 0.9.0* also for videos and the file with their measurements
+alarms, chart, log and raw data, *new in version 0.10.0* also for videos and the file with their measurements
 ([9.2](#92-settings-in-the-capture-tab)). There are limits only if the window stands still for long, for example because a file
 dialog is left open: after more than ten seconds frames can be missing in the video, after a good three minutes in everything
 else, too. The program reports both.
