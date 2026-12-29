@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Funktionsumfang
 
-Stand: Dezember 2026, Version 0.10.0. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
+Stand: Dezember 2026, Version 0.10.1. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
 **86 Funktionen: 82 vorhanden, 4 teilweise, 0 offen.**
 

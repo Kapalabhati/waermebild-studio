@@ -167,7 +167,7 @@ Die fertige `waermebild-studio.exe` gibt es unter **Releases**. Sie läuft ohne 
 herunterladen und doppelklicken. Sie wird auf GitHub aus diesem Quellcode gebaut
 (siehe [Code-Signierung](#code-signierung--code-signing-policy)).
 
-> **Bitte auf 0.10.0 aktualisieren:** Bis Version 0.9.0 bekamen Zeilen im Protokoll die Zeit der Verarbeitung statt der Aufnahme, und nach langer Pause fehlten Punkte im Verlauf. Bis Version 0.8.0 fehlten bei stark beschäftigtem Fenster Bilder in Verlauf und
+> **Bitte auf 0.10.1 aktualisieren:** Bis Version 0.10.0 maß das Rauschfilter nach dem Drehen oder Spiegeln kurz falsch, und beim Öffnen einer Datei konnten deren Werte in ein laufendes Protokoll geraten. Bis Version 0.9.0 bekamen Zeilen im Protokoll die Zeit der Verarbeitung statt der Aufnahme, und nach langer Pause fehlten Punkte im Verlauf. Bis Version 0.8.0 fehlten bei stark beschäftigtem Fenster Bilder in Verlauf und
 > Protokoll, und kurze Alarme konnten ausbleiben. Bis Version 0.7.1 konnten in kleinen Fenstern Knöpfe verdeckt sein.
 > In Version 0.7.0 standen im CSV-Protokoll Werte in °F unter einer °C-Überschrift,
 > wenn die Einheit während der Aufzeichnung umgestellt wurde. Außerdem konnte das Programm beim Öffnen größerer Bilder

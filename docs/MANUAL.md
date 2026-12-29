@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.10.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.10.1 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and

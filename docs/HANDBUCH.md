@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.10.0 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.10.1 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
