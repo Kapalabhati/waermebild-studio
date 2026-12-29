@@ -245,7 +245,8 @@ impl CsvLogger {
     /// An error means the row (and maybe the last second) is not on the disk.
     pub fn row(&mut self, cells: &[String], style: &CsvStyle) -> Result<(), String> {
         writeln!(self.out, "{}", cells.join(style.sep())).map_err(io_text)?;
-        if self.flushed.elapsed() >= FLUSH_EVERY {
+        // the first one at once: the next can be an hour away
+        if self.rows == 0 || self.flushed.elapsed() >= FLUSH_EVERY {
             self.out.flush().map_err(io_text)?;
             self.flushed = Instant::now();
         }
@@ -322,7 +323,8 @@ impl RawWriter {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         self.out.write_all(&buf).map_err(io_text)?;
-        if self.flushed.elapsed() >= FLUSH_EVERY {
+        // the first one at once: with a time lapse the next can be an hour away
+        if self.frames == 0 || self.flushed.elapsed() >= FLUSH_EVERY {
             self.out.flush().map_err(io_text)?;
             self.flushed = Instant::now();
         }
@@ -1379,6 +1381,19 @@ pub(super) mod tests {
         // as after a crash: the writer never gets to finish()
         assert_eq!(RawReader::open(&p).unwrap().frames, 2);
         std::mem::forget(w);
+    }
+
+    /// With a time lapse the next picture can be an hour away; the first one is safe at once.
+    #[test]
+    fn first_picture_and_row_reach_the_disk_at_once() {
+        let dir = test_dir("raw_first");
+        let mut w = RawWriter::create(dir.join("a.tcraw"), 4, 3).unwrap().every(3600.0);
+        w.push(&frame(18000)).unwrap();
+        assert_eq!(RawReader::open(&dir.join("a.tcraw")).unwrap().frames, 1);
+        let mut c = CsvLogger::create(dir.join("a.csv"), &["Zeit".into()], &CsvStyle { german: true }).unwrap();
+        c.row(&["12:00".into()], &CsvStyle { german: true }).unwrap();
+        assert!(std::fs::read_to_string(dir.join("a.csv")).unwrap().contains("12:00"));
+        std::mem::forget((w, c)); // as after a crash
     }
 
     #[test]

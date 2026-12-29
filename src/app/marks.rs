@@ -23,7 +23,7 @@ impl ThermoApp {
             return;
         }
         let t = match &self.source {
-            Source::Playback(pb) if pb.store.frames() > 1 => pb.pos_ms / 1000.0,
+            Source::Playback(pb) if pb.store.frames() > 1 => pb.shown_ms / 1000.0,
             _ => self.now_s(),
         };
         // a second mark at the same picture: go on with the first one

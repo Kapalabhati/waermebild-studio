@@ -17,7 +17,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Connections served at the same time.
+const MAX_CLIENTS: usize = 64;
+/// A request has to be complete within this time and size.
+const REQUEST_TIME: Duration = Duration::from_secs(10);
+const REQUEST_SIZE: usize = 64 * 1024;
 
 #[derive(Default)]
 struct Latest {
@@ -56,6 +62,10 @@ struct Shared {
     password: Mutex<Option<String>>,
     sessions: Mutex<HashSet<String>>,
     failed_logins: AtomicUsize,
+    /// held while a password is checked: one after the other, also from many connections
+    checking: Mutex<()>,
+    /// connections being served
+    clients: AtomicUsize,
     commands: Mutex<Vec<Command>>,
     ctx: eframe::egui::Context,
 }
@@ -87,6 +97,8 @@ impl StreamServer {
             password: Mutex::new(None),
             sessions: Mutex::new(HashSet::new()),
             failed_logins: AtomicUsize::new(0),
+            checking: Mutex::new(()),
+            clients: AtomicUsize::new(0),
             commands: Mutex::new(Vec::new()),
             ctx,
         });
@@ -96,10 +108,14 @@ impl StreamServer {
             .spawn(move || {
                 while !sh.stop.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((sock, _)) => {
-                            let sh = sh.clone();
+                        Ok((mut sock, _)) => {
+                            if sh.clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
+                                let _ = respond(&mut sock, "503 Service Unavailable", "text/plain; charset=utf-8", b"zu viele Verbindungen");
+                                continue;
+                            }
+                            let client = Client::new(&sh);
                             let _ = std::thread::Builder::new().name("stream-client".into()).spawn(move || {
-                                let _ = handle(sock, &sh);
+                                let _ = handle(sock, &client.0);
                             });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
@@ -185,10 +201,48 @@ pub fn local_ip() -> Option<IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
+/// Counts a connection as long as it is served.
+struct Client(Arc<Shared>);
+
+impl Client {
+    fn new(sh: &Arc<Shared>) -> Self {
+        sh.clients.fetch_add(1, Ordering::Relaxed);
+        Self(sh.clone())
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.0.clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Reads a request, but not without end.
+struct Request {
+    sock: TcpStream,
+    left: usize,
+    until: Instant,
+}
+
+impl Read for Request {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let time = self.until.saturating_duration_since(Instant::now());
+        if self.left == 0 || time.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.sock.set_read_timeout(Some(time.max(Duration::from_millis(1))))?;
+        let n = buf.len().min(self.left);
+        let n = self.sock.read(&mut buf[..n])?;
+        self.left -= n;
+        Ok(n)
+    }
+}
+
 fn handle(mut sock: TcpStream, sh: &Shared) -> std::io::Result<()> {
-    sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+    sock.set_nonblocking(false)?; // on Windows it takes this over from the listener
+    sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     sock.set_nodelay(true)?;
-    let mut reader = BufReader::new(sock.try_clone()?);
+    let mut reader = BufReader::new(Request { sock: sock.try_clone()?, left: REQUEST_SIZE, until: Instant::now() + REQUEST_TIME });
     let mut first = String::new();
     reader.read_line(&mut first)?;
     let mut headers: HashMap<String, String> = HashMap::new();
@@ -236,9 +290,10 @@ fn handle(mut sock: TcpStream, sh: &Shared) -> std::io::Result<()> {
             r
         }
         ("POST", "/api/login") => {
-            let Some(pw) = sh.password.lock().unwrap().clone() else {
+            if sh.password.lock().unwrap().is_none() {
                 return respond(&mut sock, "403 Forbidden", json, br#"{"fehler":"Fernsteuerung ist im Programm nicht freigegeben"}"#);
-            };
+            }
+            let turn = sh.checking.lock().unwrap();
             // slow down guessing after a few wrong tries
             let fails = sh.failed_logins.load(Ordering::Relaxed);
             if fails >= 5 {
@@ -246,14 +301,24 @@ fn handle(mut sock: TcpStream, sh: &Shared) -> std::io::Result<()> {
             }
             let form = parse_form(&body);
             let given = form.get("passwort").cloned().unwrap_or_default();
-            if same(given.as_bytes(), pw.as_bytes()) {
-                sh.failed_logins.store(0, Ordering::Relaxed);
-                let token = new_token();
-                sh.sessions.lock().unwrap().insert(token.clone());
+            let token = new_token();
+            let ok = {
+                // it can have been changed while waiting; that logs out who is in by then
+                let pw = sh.password.lock().unwrap();
+                let ok = pw.as_ref().is_some_and(|pw| same(given.as_bytes(), pw.as_bytes()));
+                if ok {
+                    sh.failed_logins.store(0, Ordering::Relaxed);
+                    sh.sessions.lock().unwrap().insert(token.clone());
+                } else {
+                    sh.failed_logins.fetch_add(1, Ordering::Relaxed);
+                }
+                ok
+            };
+            drop(turn);
+            if ok {
                 let hdr = format!("wbs={token}; HttpOnly; SameSite=Strict; Path=/");
                 respond_with(&mut sock, "200 OK", json, &[("Set-Cookie", &hdr)], br#"{"ok":true}"#)
             } else {
-                sh.failed_logins.fetch_add(1, Ordering::Relaxed);
                 respond(&mut sock, "401 Unauthorized", json, br#"{"fehler":"Passwort falsch"}"#)
             }
         }
@@ -382,7 +447,6 @@ fn respond_with(sock: &mut TcpStream, status: &str, ctype: &str, extra: &[(&str,
 }
 
 fn mjpeg(sock: &mut TcpStream, sh: &Shared) -> std::io::Result<()> {
-    sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     write!(
         sock,
         "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
@@ -752,6 +816,115 @@ mod tests {
         // a new password logs everybody out
         srv.set_password(Some("anders".into()));
         assert!(req(format!("GET /api/zustand HTTP/1.1\r\nCookie: {cookie}\r\n\r\n")).starts_with("HTTP/1.1 401"));
+    }
+
+    fn control_server(pw: &str) -> StreamServer {
+        // another test can take the free port in between
+        let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let srv = (0..20).find_map(|_| StreamServer::start(free(), false, eframe::egui::Context::default()).ok()).unwrap();
+        srv.set_password(Some(pw.into()));
+        srv
+    }
+
+    fn login(port: u16, pw: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let body = format!("passwort={pw}");
+        write!(s, "POST /api/login HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// Browsers open connections in advance and slow networks deliver a request in pieces.
+    #[test]
+    fn request_in_pieces_is_answered() {
+        let srv = control_server("geheim");
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        for part in ["POST /api/lo", "gin HTTP/1.1\r\nContent-Length: 15\r\n", "\r\npasswort", "=geheim"] {
+            std::thread::sleep(Duration::from_millis(200));
+            s.write_all(part.as_bytes()).unwrap();
+        }
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    }
+
+    /// A viewer that reads slower than the pictures arrive stays connected.
+    #[test]
+    fn slow_viewer_keeps_the_stream() {
+        let srv = control_server("geheim");
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        write!(s, "GET /stream.mjpg HTTP/1.1\r\n\r\n").unwrap();
+        while srv.viewers() == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for i in 0..3 {
+            srv.publish(vec![i; 5_000_000], "{}".into());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out); // ends with the time limit: the stream stays open
+        assert!(out.len() > 10_000_000 && srv.viewers() == 1, "nur {} Bytes", out.len());
+    }
+
+    /// Header lines without end must not fill the memory or keep the connection for ever.
+    #[test]
+    fn endless_request_is_cut_off() {
+        let srv = control_server("geheim");
+        for line in [&b"unsinn ohne Doppelpunkt\r\n"[..], &b"xxxxxxxxxxxxxxxx"[..]] {
+            let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+            let block = line.repeat(1000);
+            let sent = (0..3000).take_while(|_| s.write_all(&block).is_ok()).count();
+            assert!(sent < 3000, "alles angenommen");
+        }
+        assert!(login(srv.port, "geheim").starts_with("HTTP/1.1 200"));
+    }
+
+    /// The pause after wrong passwords counts for all connections together.
+    #[test]
+    fn guessing_in_parallel_is_not_faster() {
+        let srv = control_server("geheim");
+        for _ in 0..5 {
+            assert!(login(srv.port, "falsch").starts_with("HTTP/1.1 401"));
+        }
+        let begin = Instant::now();
+        let port = srv.port;
+        let tries: Vec<_> = (0..3).map(|_| std::thread::spawn(move || login(port, "falsch"))).collect();
+        tries.into_iter().for_each(|t| assert!(t.join().unwrap().starts_with("HTTP/1.1 401")));
+        assert!(begin.elapsed() >= Duration::from_secs(6), "drei Versuche in {:?}", begin.elapsed());
+    }
+
+    /// Who waits with the old password while it is changed does not get in.
+    #[test]
+    fn old_password_ends_while_waiting() {
+        let srv = control_server("geheim");
+        for _ in 0..5 {
+            login(srv.port, "falsch");
+        }
+        let port = srv.port;
+        let t = std::thread::spawn(move || login(port, "geheim"));
+        std::thread::sleep(Duration::from_millis(700));
+        srv.set_password(Some("anders".into()));
+        assert!(t.join().unwrap().starts_with("HTTP/1.1 401"));
+        assert_eq!(srv.sessions(), 0);
+    }
+
+    #[test]
+    fn number_of_connections_is_limited() {
+        let srv = control_server("geheim");
+        let idle: Vec<TcpStream> = (0..MAX_CLIENTS).map(|_| TcpStream::connect(("127.0.0.1", srv.port)).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        assert!(out.starts_with("HTTP/1.1 503"), "{out}");
+        drop(idle);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(login(srv.port, "geheim").starts_with("HTTP/1.1 200"));
     }
 
     #[test]

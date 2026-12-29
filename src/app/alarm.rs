@@ -374,7 +374,7 @@ impl ThermoApp {
     /// Time for `alarm_tick`: the clock, or the position in an opened recording.
     pub(super) fn alarm_clock(&self) -> Instant {
         match &self.source {
-            Source::Playback(pb) => self.t0 + Duration::from_secs_f64(pb.pos_ms.max(0.0) / 1000.0),
+            Source::Playback(pb) => self.t0 + Duration::from_secs_f64(pb.shown_ms.max(0.0) / 1000.0),
             _ => self.measured_at(),
         }
     }

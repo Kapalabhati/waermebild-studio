@@ -578,6 +578,8 @@ aufheben. Fehlt sie, öffnet sich die Aufnahme mit den jetzigen Einstellungen.
   wenn drei Fotos hintereinander scheitern.
 - **Lange Videos** gehen vor 2 GB in `…_teil2.avi`, `…_teil3.avi` weiter.
 - **Nichts wird überschrieben:** Gibt es den Namen schon, folgt `_2`, `_3` …
+- **Eine Datei öffnen, während Aufnahmen laufen:** Sie warten und gehen mit dem nächsten Live-Bild weiter. Werte aus der
+  geöffneten Datei gelangen nicht hinein.
 
 ---
 
@@ -715,6 +717,8 @@ Programm: Deutsch bei deutschem Browser, sonst Englisch, dazu hell oder dunkel.
 > **Achtung:** Die Übertragung ist unverschlüsselt (HTTP), und zusehen kann jedes Gerät im selben Netz ohne Passwort. Nur in
 > vertrauenswürdigen Netzen benutzen, nicht ins Internet weiterleiten und kein Passwort nehmen, das woanders gilt.
 
+Höchstens 64 Verbindungen sind gleichzeitig möglich. Nach fünf falschen Passwörtern dauert jeder weitere Versuch zwei Sekunden.
+
 ---
 
 ## 12. CAN-Bus
@@ -732,6 +736,7 @@ PEAK-Treiber mit PCAN-Basic.
 
 **Belegung:** je Botschaft vier Werte, signed 16 Bit, Intel, Faktor 0,1 °C. Zuerst Max, Min, Mitte und Mittel des Bildes, dann
 jedes Werkzeug (Bereiche und Linien mit Max, Mittel, Min). `0x8000` bedeutet „kein Wert“. Eine Differenz belegt einen Wert in K.
+Ohne Kamera, oder wenn sie 5 Sekunden lang kein Bild liefert, haben alle Werte `0x8000`.
 Wer Werkzeuge hinzufügt, löscht oder umbenennt, muss die DBC-Datei neu exportieren; das Programm weist darauf hin.
 
 ---

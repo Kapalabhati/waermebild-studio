@@ -321,6 +321,7 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Anzeige anhalten (Messung läuft weiter)", "Pause the display (measuring continues)"),
     ("Abstand der Messwerte im Verlauf", "Time between the values in the chart"),
     ("Nicht weiter suchen", "Stop searching"),
+    ("Laufende Aufnahmen warten, bis wieder ein Live-Bild kommt", "Running recordings wait until there is a live picture again"),
     (" Laufende Aufnahmen bleiben offen.", " Recordings stay open."),
     ("⚠ Kamera getrennt seit {secs} s – sie wird gesucht und wieder verbunden.{rec}", "⚠ Camera disconnected for {secs} s – searching for it to reconnect.{rec}"),
     ("OK", "OK"),

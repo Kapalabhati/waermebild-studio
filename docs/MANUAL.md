@@ -575,6 +575,8 @@ together. If it is missing, the recording opens with the current settings.
   a row fail.
 - **Long videos** continue in `…_teil2.avi`, `…_teil3.avi` before reaching 2 GB (*Teil* is German for part).
 - **Nothing is overwritten:** if the name already exists, `_2`, `_3` … follows.
+- **Opening a file while recordings are running:** they wait and go on with the next live picture. Values from the opened file
+  do not get into them.
 
 ---
 
@@ -710,6 +712,8 @@ browser is set to German, otherwise English, and light or dark.
 > **Caution:** The transmission is not encrypted (HTTP), and any device on the same network can watch without a password. Use it
 > only on networks you trust, do not forward it to the internet and do not use a password that is valid elsewhere.
 
+At most 64 connections are possible at the same time. After five wrong passwords, every further attempt takes two seconds.
+
 ---
 
 ## 12. CAN bus
@@ -728,6 +732,7 @@ with PCAN-Basic is required.
 **Layout:** four values per message, signed 16 bit, Intel, factor 0.1 °C. First max, min, center and average of the image, then
 each tool (areas and lines with Max, Avg, Min). `0x8000` means “no value”. A difference takes one value in K. If you add, delete
 or rename tools, you must export the DBC file again; the program points this out.
+Without a camera, or if it delivers no picture for 5 seconds, all values are `0x8000`.
 
 ---
 

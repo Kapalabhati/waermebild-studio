@@ -490,6 +490,8 @@ struct Playback {
     playing: bool,
     speed: f32,
     pos_ms: f64,
+    /// time of the picture on display; `pos_ms` runs on until the next one
+    shown_ms: f64,
     name: Opened,
 }
 
@@ -520,6 +522,7 @@ struct Interval {
     every_s: f32,
     max_count: u32,
     count: u32,
+    began: Instant,
     next_at: Instant,
     folder: PathBuf,
     /// failures in a row; one hiccup of a network drive must not end the series
@@ -546,6 +549,8 @@ const MAX_WAIT: f32 = 3600.0;
 const DISK_STOP: u64 = 200 << 20;
 /// … and a warning comes earlier.
 const DISK_WARN: u64 = 2 << 30;
+/// A camera without pictures for so long delivers no values any more.
+const NO_PICTURE: Duration = Duration::from_secs(5);
 
 #[derive(PartialEq, Clone, Copy)]
 enum RangeMode {
@@ -629,6 +634,8 @@ pub struct ThermoApp {
     /// pictures are still waiting to be measured
     behind: bool,
     ema: Option<Vec<f32>>,
+    /// how the pictures in `ema` were turned and mirrored
+    ema_turned: (u8, bool, bool),
     new_frame: bool,
     /// measured, but not yet offered to interval photos
     to_capture: bool,
@@ -792,6 +799,8 @@ pub struct ThermoApp {
     expect_open: bool,
     outage: Option<Outage>,
     last_cam_frame: Instant,
+    /// A file was opened then and no live picture has come since. Recordings begun earlier wait.
+    file_since: Option<Instant>,
     /// Problem shown in a strip at the top until it is dismissed.
     notice: Option<String>,
     disk_free: Option<u64>,
@@ -853,6 +862,7 @@ impl ThermoApp {
             frame_at: Instant::now(),
             behind: false,
             ema: None,
+            ema_turned: (0, false, false),
             new_frame: false,
             to_capture: false,
             temps: Vec::new(),
@@ -951,6 +961,7 @@ impl ThermoApp {
                 every_s: 10.0,
                 max_count: 0,
                 count: 0,
+                began: Instant::now(),
                 next_at: Instant::now(),
                 folder: PathBuf::new(),
                 failed: 0,
@@ -1001,6 +1012,7 @@ impl ThermoApp {
             expect_open: false,
             outage: None,
             last_cam_frame: Instant::now(),
+            file_since: None,
             notice: None,
             disk_free: None,
             disk_checked: None,
@@ -1447,15 +1459,34 @@ impl ThermoApp {
         self.video.is_some() || self.raw_rec.is_some() || self.logger.is_some() || self.interval.active || self.event.active()
     }
 
+    /// Folders whose drives have to have room: those of the running recordings, which can have
+    /// begun before another folder was chosen, otherwise the one chosen.
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.open_recordings().iter().filter_map(|p| p.parent().map(PathBuf::from)).collect();
+        if self.interval.active {
+            v.push(self.interval.folder.clone());
+        }
+        v.dedup();
+        if v.is_empty() {
+            v.push(self.out_dir.clone());
+        }
+        v
+    }
+
     fn disk_tick(&mut self) {
-        if !self.is_recording() && self.tab != Tab::Capture {
-            return;
+        if !self.is_recording() {
+            self.disk_warned = false;
+            if self.tab != Tab::Capture {
+                return;
+            }
         }
         if self.disk_checked.map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false) {
             return;
         }
         self.disk_checked = Some(Instant::now());
-        self.check_disk(free_space(&self.out_dir));
+        let least = self.watched_folders().iter().filter_map(|d| free_space(d)).min();
+        self.check_disk(least);
+        self.disk_free = free_space(&self.out_dir); // shown below the folder chosen
     }
 
     /// Warns when space runs short and ends recordings while they can still be closed properly.
@@ -1793,6 +1824,12 @@ impl ThermoApp {
     fn start_file_source(&mut self, mut store: FrameStore, name: Opened) {
         self.settle_sidecar();
         self.stop_source();
+        if self.file_since.is_none() {
+            self.file_since = Some(Instant::now());
+            if self.video.is_some() || self.raw_rec.is_some() || self.logger.is_some() || self.interval.active {
+                self.log(tr("Laufende Aufnahmen warten, bis wieder ein Live-Bild kommt"));
+            }
+        }
         self.log(trf!("Geöffnet: {name} ({frames})", name = name, frames = lang::pictures(store.frames())));
         if let Ok((_, f)) = store.read(0) {
             self.set_frozen(false);
@@ -1802,7 +1839,7 @@ impl ThermoApp {
         self.history.clear();
         self.curve_for = None;
         let multi = store.frames() > 1;
-        self.source = Source::Playback(Playback { store, index: 0, playing: false, speed: 1.0, pos_ms: 0.0, name });
+        self.source = Source::Playback(Playback { store, index: 0, playing: false, speed: 1.0, pos_ms: 0.0, shown_ms: 0.0, name });
         if multi {
             self.chart_window = 0.0;
             self.compute_curve();
@@ -1813,13 +1850,18 @@ impl ThermoApp {
         self.evaluate(true);
     }
 
+    /// Values of an opened file do not belong into a recording begun with the live picture.
+    fn waits_for_live(&self, began: Instant) -> bool {
+        self.file_since.is_some_and(|t| began <= t)
+    }
+
     /// Shows picture `i` of the opened file.
     fn seek_playback(&mut self, i: usize) {
         let mut nf = None;
         if let Source::Playback(pb) = &mut self.source {
             if let Ok((t, f)) = pb.store.read(i) {
                 pb.index = i;
-                pb.pos_ms = t;
+                (pb.pos_ms, pb.shown_ms) = (t, t);
                 nf = Some(f);
             }
         }
@@ -1985,13 +2027,16 @@ impl ThermoApp {
         let mut next: Option<ThermalFrame> = None;
         let mut failed = None;
         if let Source::Playback(p) = &mut self.source {
-            if p.playing {
+            if p.playing && !self.frozen {
                 p.pos_ms += dt * 1000.0 * p.speed as f64;
                 let idx = p.store.index_at(p.pos_ms);
                 if idx != p.index {
                     p.index = idx;
                     match p.store.read(idx) {
-                        Ok((_, f)) => next = Some(f),
+                        Ok((t, f)) => {
+                            p.shown_ms = t;
+                            next = Some(f);
+                        }
                         Err(e) => {
                             p.playing = false;
                             failed = Some(e);
@@ -2048,8 +2093,10 @@ impl ThermoApp {
                 break;
             }
         }
+        let turned = (self.rotation, self.flip_h, self.flip_v);
         let f = raw.transformed(self.rotation, self.flip_h, self.flip_v);
-        self.view.follow((self.rotation, self.flip_h, self.flip_v));
+        self.view.follow(turned);
+        self.file_since = None; // recordings of the live picture go on
         self.event_frame(&f, now);
         self.rates.see(&f);
         // everything goes on behind a still picture; only the window shows the old one
@@ -2073,7 +2120,8 @@ impl ThermoApp {
             self.ema = None;
             f
         } else {
-            let reset = self.ema.as_ref().map(|e| e.len() != f.raw.len()).unwrap_or(true);
+            let reset = self.ema.as_ref().map(|e| e.len() != f.raw.len()).unwrap_or(true) || self.ema_turned != turned;
+            self.ema_turned = turned;
             if reset {
                 self.ema = Some(f.raw.iter().map(|v| *v as f32).collect());
             }
@@ -2266,7 +2314,7 @@ impl ThermoApp {
     fn picture_time(&self) -> chrono::DateTime<chrono::Local> {
         match (&self.still, &self.source, self.file_origin) {
             (Some(s), _, _) if self.in_still => s.time,
-            (_, Source::Playback(pb), Some(o)) => o + chrono::Duration::milliseconds(pb.pos_ms.round() as i64),
+            (_, Source::Playback(pb), Some(o)) => o + chrono::Duration::milliseconds(pb.shown_ms.round() as i64),
             // it can have waited, or be the last one before the camera was lost
             (_, Source::Camera(_) | Source::Demo(_), _) => clock_at(self.frame_at),
             (_, Source::None, _) if self.outage.is_some() => clock_at(self.frame_at),
@@ -2379,7 +2427,7 @@ impl ThermoApp {
         };
         if due {
             // pictures from before the start can still have been waiting
-            let row = self.logger.as_ref().filter(|(lg, _)| now >= lg.started).map(|(lg, ids)| self.csv_row(ids, lg.started));
+            let row = self.logger.as_ref().filter(|(lg, _)| now >= lg.started && !self.waits_for_live(lg.started)).map(|(lg, ids)| self.csv_row(ids, lg.started));
             let mut r = Ok(());
             if let (Some(row), Some((lg, ids))) = (row, &mut self.logger) {
                 r = lg.row(&row, &ids.style);
@@ -2503,6 +2551,11 @@ impl ThermoApp {
                     add(&format!("{}_Min", t.name), format!("{pos}: Minimum"), t.reading.min, &mut sig, &mut val);
                 }
             }
+        }
+        // the last picture must not look like a live value on the bus
+        let silent = matches!(self.source, Source::Camera(_)) && self.last_cam_frame.elapsed() >= NO_PICTURE;
+        if silent || matches!(self.source, Source::None) {
+            val.fill(f32::NAN);
         }
         (sig, val)
     }
@@ -3047,7 +3100,7 @@ impl ThermoApp {
 
     fn capture_tick(&mut self) {
         // interval photos
-        if self.interval.active && Instant::now() >= self.interval.next_at {
+        if self.interval.active && Instant::now() >= self.interval.next_at && !self.waits_for_live(self.interval.began) {
             self.interval.next_at = Instant::now() + Duration::from_secs_f32(self.interval.every_s.max(0.5));
             self.interval.count += 1;
             let dir = self.interval.folder.clone();
@@ -3120,7 +3173,8 @@ impl ThermoApp {
                 self.interval.count = 0;
                 self.interval.failed = 0;
                 self.interval.active = true;
-                self.interval.next_at = Instant::now();
+                self.interval.began = Instant::now();
+                self.interval.next_at = self.interval.began;
                 self.log(trf!("Intervall-Fotos alle {secs} s → {folder}", secs = fmt_num(self.interval.every_s, 1), folder = folder.display()));
             }
             Err(e) => self.alert(e),
@@ -4837,7 +4891,7 @@ impl ThermoApp {
                 Source::None => (colors().muted, tr("AUS")),
             };
             let silent = self.last_cam_frame.elapsed().as_secs();
-            if matches!(self.source, Source::Camera(_)) && silent >= 5 {
+            if matches!(self.source, Source::Camera(_)) && silent >= NO_PICTURE.as_secs() {
                 ui.label(RichText::new(trf!("⚠ seit {silent} s kein Bild von der Kamera", silent = silent)).color(colors().error).strong());
             }
             ui.label(RichText::new(format!("● {txt}")).color(col).strong());
@@ -6437,6 +6491,150 @@ mod tests {
         assert_eq!(RawReader::open(&p).unwrap().frames, 1);
         app.raw_every = 10.0;
         assert!((app.raw_rate() * 86_400.0 / 850e6 - 1.0).abs() < 0.01, "so steht es im Hinweis");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The noise filter must not mix pictures from before and after turning.
+    #[test]
+    fn noise_filter_begins_anew_after_turning() {
+        let (mut app, dir) = measuring_app("filter_drehen");
+        let ctx = app.egui_ctx.clone();
+        let mut hot = ThermalFrame { w: 256, h: 192, raw: vec![(295.0f32 * 64.0) as u16; 256 * 192] };
+        for y in 0..20 {
+            hot.raw[y * 256..y * 256 + 20].fill((373.0f32 * 64.0) as u16);
+        }
+        app.noise_filter = 3;
+        type Turn = fn(&mut ThermoApp);
+        let turns: [(Turn, (f32, f32)); 2] = [(|a| a.flip_h = true, (10.0, 10.0)), (|a| a.rotation = 2, (245.0, 10.0))];
+        for (turn, (x, y)) in turns {
+            app.incoming(hot.clone());
+            turn(&mut app);
+            app.incoming(hot.clone());
+            app.process(&ctx);
+            app.tools.clear();
+            app.add_tool(Shape::Spot { x, y });
+            app.read_tools();
+            // the hot corner is somewhere else now, here it is as cold as everywhere
+            let want = app.lut.c((295.0f32 * 64.0) as u16);
+            assert!((app.tools[0].reading.value - want).abs() < 0.1, "{} statt {want}", app.tools[0].reading.value);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Values of an opened file do not belong into recordings of the live picture.
+    #[test]
+    fn opened_file_stays_out_of_live_recordings() {
+        let (mut app, dir) = measuring_app("datei_im_protokoll");
+        let ctx = app.egui_ctx.clone();
+        let mut old = picture();
+        old.raw.iter_mut().for_each(|r| *r += 64 * 200);
+        let file = dir.join("alt.tcraw");
+        save_raw_single(&old, file.clone()).unwrap();
+        (app.log_every, app.interval.every_s) = (0.0, 0.5);
+        app.toggle_logger();
+        app.toggle_video();
+        app.toggle_interval();
+        let live = |app: &mut ThermoApp| {
+            app.source = Source::Camera("Testkamera".into());
+            app.incoming(picture());
+            app.process(&ctx);
+        };
+        live(&mut app);
+        let rows = |app: &ThermoApp| (app.logger.as_ref().unwrap().0.rows, app.video.as_ref().unwrap().frames, app.interval.count);
+        let before = rows(&app);
+        assert!(before.0 == 1 && before.2 == 1);
+        app.interval.next_at = Instant::now();
+        app.open_paths(vec![file]);
+        app.process(&ctx);
+        app.seek_playback(0);
+        app.process(&ctx);
+        assert_eq!(rows(&app), before);
+        // the live picture comes back: they go on
+        live(&mut app);
+        assert_eq!((rows(&app).0, rows(&app).2), (2, 2));
+        // begun with the file on display, its values are meant
+        app.stop_logger();
+        app.open_paths(vec![dir.join("alt.tcraw")]);
+        app.toggle_logger();
+        app.seek_playback(0);
+        app.process(&ctx);
+        assert_eq!(app.logger.as_ref().unwrap().0.rows, 1);
+        app.stop_video();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Without a picture the bus gets „no value“, not the last temperature for ever.
+    #[test]
+    fn can_has_no_values_without_a_camera() {
+        let (mut app, dir) = measuring_app("can_ausfall");
+        app.last_cam_frame = Instant::now();
+        assert!(app.can_signals().1.iter().all(|v| v.is_finite()));
+        let names = app.can_layout_key();
+        app.last_cam_frame = Instant::now() - NO_PICTURE;
+        assert!(app.can_signals().1.iter().all(|v| v.is_nan()), "die Kamera liefert nichts mehr");
+        app.last_cam_frame = Instant::now();
+        app.camera_lost();
+        assert!(app.can_signals().1.iter().all(|v| v.is_nan()), "die Kamera ist weg");
+        assert_eq!(app.can_layout_key(), names, "die Belegung bleibt");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Photos and alarms in an opened recording carry the time of the picture shown, also between
+    /// two pictures of a time lapse and behind a stopped picture.
+    #[test]
+    fn played_picture_keeps_its_time() {
+        let (mut app, dir) = measuring_app("wiedergabezeit");
+        let ctx = app.egui_ctx.clone();
+        let file = dir.join("reihe.tcraw");
+        let mut w = RawWriter::create(file.clone(), 256, 192).unwrap();
+        for i in 0..5 {
+            w.push_at(i as f64 * 60_000.0, &picture()).unwrap();
+        }
+        w.finish().unwrap();
+        app.open_paths(vec![file]);
+        app.process(&ctx);
+        let at = |app: &ThermoApp| (app.picture_time() - app.file_origin.unwrap()).num_seconds();
+        let play = |app: &mut ThermoApp, speed: f32| {
+            let Source::Playback(pb) = &mut app.source else { panic!() };
+            (pb.playing, pb.speed) = (true, speed);
+            app.poll_sources(&ctx);
+            let Source::Playback(pb) = &app.source else { panic!() };
+            (pb.index, pb.pos_ms)
+        };
+        // one step is at most 0.2 s of real time
+        let (i, pos) = play(&mut app, 600.0);
+        assert!(i == 0 && pos > 5_000.0, "{i} {pos}");
+        assert_eq!(at(&app), 0, "es ist noch das erste Bild zu sehen");
+        for _ in 0..100 {
+            if play(&mut app, 600.0).0 > 0 {
+                break;
+            }
+        }
+        assert_eq!(at(&app), 60);
+        app.set_frozen(true);
+        let stood = play(&mut app, 100_000.0);
+        assert_eq!((stood.0, at(&app)), (1, 60), "das Bild steht, also auch seine Zeit und Nummer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The drive with the running recordings counts, also after another folder was chosen.
+    #[test]
+    fn disk_of_running_recordings_is_watched() {
+        let (mut app, dir) = measuring_app("platz");
+        assert_eq!(app.watched_folders(), [app.out_dir.clone()]);
+        let old = app.out_dir.clone();
+        app.toggle_logger();
+        app.out_dir = dir.join("anderswo");
+        assert_eq!(app.watched_folders(), [old.clone()]);
+        app.toggle_interval();
+        assert_eq!(app.watched_folders(), [old, app.interval.folder.clone()]);
+        app.interval.active = false;
+        // a later recording is warned about again
+        app.disk_warned = true;
+        app.stop_logger();
+        app.tab = Tab::Measure;
+        app.disk_tick();
+        assert!(!app.disk_warned);
         let _ = std::fs::remove_dir_all(dir);
     }
 

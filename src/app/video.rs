@@ -177,8 +177,8 @@ impl ThermoApp {
     pub(super) fn video_picture(&mut self) {
         let (Some(v), Some(look)) = (&self.video, self.videos.look) else { return };
         let at = self.measured_at();
-        if at < v.started {
-            return; // was waiting when the recording began
+        if at < v.started || self.waits_for_live(v.started) {
+            return; // was waiting when the recording began, or belongs to an opened file
         }
         if look.size(self.frame_size()) != v.size {
             self.stop_video();

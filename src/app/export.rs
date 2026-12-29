@@ -117,7 +117,7 @@ impl ThermoApp {
     fn export_one(&mut self, x: &mut Export) -> Result<(), String> {
         let read = match &mut self.source {
             Source::Playback(pb) => pb.store.read(x.next).map(|(t, f)| {
-                (pb.index, pb.pos_ms, pb.playing) = (x.next, t, false);
+                (pb.index, pb.pos_ms, pb.shown_ms, pb.playing) = (x.next, t, t, false);
                 f
             }),
             _ => return Err(tr("die Aufnahme wurde geschlossen").into()),
