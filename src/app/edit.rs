@@ -135,6 +135,8 @@ pub struct Snapshot {
     tools: Vec<Tool>,
     emission: EmissionSettings,
     material: Option<String>,
+    /// which calibration was in, see `calib.rs`
+    turn: u32,
     /// the same as text, to notice changes
     key: String,
 }
@@ -186,8 +188,9 @@ impl ThermoApp {
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut l = Lines::new();
         self.measurement_lines(&mut l);
+        put_cal(&mut l, &self.emission.cal);
         let ids: Vec<u32> = self.tools.iter().map(|t| t.id).collect();
-        Snapshot { tools: self.tools.clone(), emission: self.emission, material: self.material.clone(), key: format!("{ids:?}{}", l.text()) }
+        Snapshot { tools: self.tools.clone(), emission: self.emission, material: self.material.clone(), turn: self.cal.turn, key: format!("{ids:?}{}", l.text()) }
     }
 
     /// One step per finished change: not while dragging or typing.
@@ -205,6 +208,11 @@ impl ThermoApp {
         self.undo.note(s);
     }
 
+    /// What was just changed is no step to undo.
+    pub(super) fn undo_here(&mut self) {
+        self.undo.now = Some(self.snapshot());
+    }
+
     pub(super) fn undo_step(&mut self, back: bool) {
         self.undo_mark();
         let Some(s) = self.undo.step(back) else { return };
@@ -214,7 +222,9 @@ impl ThermoApp {
             }
         }
         self.tools = s.tools;
-        self.emission = s.emission;
+        // points of an opened recording must not get into those of the camera, nor the other way round
+        let cal = if s.turn == self.cal.turn { s.emission.cal } else { self.emission.cal };
+        self.emission = EmissionSettings { cal, ..s.emission };
         self.material = s.material;
         let (w, h) = self.frame_size();
         for t in &mut self.tools {

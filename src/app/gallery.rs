@@ -135,6 +135,7 @@ fn look(e: &Entry, now: &EmissionSettings, colors: &[Color32]) -> Result<Look, S
     let (mut began, mut alarms) = (None, 0);
     if let Some(mut v) = session::read_values(&session::sidecar(&file)) {
         read_emission(&mut v, &mut emission);
+        read_cal(&mut v, &mut emission);
         began = session::began(&v);
         alarms = v.all("alarm").len();
     }
@@ -293,7 +294,7 @@ impl ThermoApp {
         }
         self.gallery.clock += 1;
         self.gallery.collect(ctx);
-        let busy = self.open_recordings();
+        let (busy, now) = (self.open_recordings(), self.saved_emission());
         let (mut open, mut again, mut chosen) = (true, false, None);
         let most = (ctx.content_rect().height() - 220.0).max(180.0);
         egui::Window::new(tr("🗂 Übersicht der Aufnahmen")).open(&mut open).collapsible(false).default_pos([230.0, 60.0]).default_size([660.0, 500.0]).show(ctx, |ui| {
@@ -332,7 +333,7 @@ impl ThermoApp {
                     }
                 }
             });
-            g.want(view, self.emission);
+            g.want(view, now);
         });
         self.gallery.open = open;
         if again {
@@ -351,7 +352,7 @@ mod tests {
     use super::*;
 
     fn record(p: &std::path::Path, n: usize) {
-        let mut w = RawWriter::create(p.to_path_buf(), 256, 192).unwrap();
+        let mut w = RawWriter::create(p.to_path_buf(), 256, 192, false).unwrap();
         for i in 0..n {
             w.push_at(i as f64 * 1000.0, &picture()).unwrap();
         }

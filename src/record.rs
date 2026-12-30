@@ -1,6 +1,7 @@
 //! Saving: colour pictures (PNG), video (MJPEG-AVI), raw temperature recordings and CSV files.
 
 use crate::lang::{tr, trf};
+use crate::pack::{crc32, pack, unpack};
 use crate::thermal::ThermalFrame;
 use eframe::egui::Color32;
 use image::{ImageBuffer, Rgb, RgbImage};
@@ -264,6 +265,53 @@ impl CsvLogger {
 const RAW_MAGIC: &[u8; 8] = b"TCRAW001";
 const RAW_HEADER: u64 = 24;
 
+/// The same with every picture packed (see `pack.rs`). A picture is a head of `PACK_HEAD` bytes
+/// – length of the data u32, kind u8 (0 = plain values, 1 = packed), "WBF", time in ms f64,
+/// CRC-32 u32 over the head before it and the data – and the data. After the last picture comes
+/// where each one is (position u64, time f64), then position of this list u64, number u32,
+/// CRC-32 over all of it u32 and `INDEX_MAGIC`. Without this end the pictures are looked up one by one.
+const PACK_MAGIC: &[u8; 8] = b"TCRAW002";
+const PACK_HEAD: usize = 20;
+const PICTURE_MARK: &[u8; 3] = b"WBF";
+const INDEX_MAGIC: &[u8; 8] = b"WBSINDEX";
+const INDEX_TAIL: usize = 24;
+
+/// One picture as it stands in a packed file.
+fn packed_picture(t_ms: f64, f: &ThermalFrame) -> Vec<u8> {
+    let plain = f.raw.len() * 2;
+    let mut buf = Vec::with_capacity(PACK_HEAD + plain);
+    buf.extend_from_slice(&[0; PACK_HEAD]);
+    pack(&f.raw, f.w, &mut buf);
+    let packed = buf.len() < PACK_HEAD + plain;
+    if !packed {
+        // pure noise: never larger than without packing
+        buf.truncate(PACK_HEAD);
+        buf.extend(f.raw.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    let len = (buf.len() - PACK_HEAD) as u32;
+    buf[0..4].copy_from_slice(&len.to_le_bytes());
+    buf[4] = packed as u8;
+    buf[5..8].copy_from_slice(PICTURE_MARK);
+    buf[8..16].copy_from_slice(&t_ms.to_le_bytes());
+    let crc = crc32(crc32(0, &buf[..16]), &buf[PACK_HEAD..]);
+    buf[16..20].copy_from_slice(&crc.to_le_bytes());
+    buf
+}
+
+/// List of all pictures for the end of a packed file; `at` = where it begins.
+fn packed_index(at: u64, index: &[(u64, f64)]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(index.len() * 16 + INDEX_TAIL);
+    for (pos, t) in index {
+        b.extend_from_slice(&pos.to_le_bytes());
+        b.extend_from_slice(&t.to_le_bytes());
+    }
+    b.extend_from_slice(&at.to_le_bytes());
+    b.extend_from_slice(&(index.len() as u32).to_le_bytes());
+    b.extend_from_slice(&crc32(0, &b).to_le_bytes());
+    b.extend_from_slice(INDEX_MAGIC);
+    b
+}
+
 /// Raw radiometric recording: every frame keeps its 16-bit sensor values, so it can be
 /// evaluated again later with other emissivity settings.
 pub struct RawWriter {
@@ -277,19 +325,22 @@ pub struct RawWriter {
     next_ms: f64,
     w: usize,
     h: usize,
+    /// packed: where each picture is, and its time
+    index: Option<Vec<(u64, f64)>>,
+    pos: u64,
 }
 
 impl RawWriter {
-    pub fn create(path: PathBuf, w: usize, h: usize) -> Result<Self, String> {
+    pub fn create(path: PathBuf, w: usize, h: usize, packed: bool) -> Result<Self, String> {
         let mut out = BufWriter::with_capacity(1 << 20, create_new(&path)?);
         let mut hdr = Vec::with_capacity(RAW_HEADER as usize);
-        hdr.extend_from_slice(RAW_MAGIC);
+        hdr.extend_from_slice(if packed { PACK_MAGIC } else { RAW_MAGIC });
         hdr.extend_from_slice(&(w as u32).to_le_bytes());
         hdr.extend_from_slice(&(h as u32).to_le_bytes());
         hdr.extend_from_slice(&[0u8; 8]);
         out.write_all(&hdr).map_err(io_text)?;
         out.flush().map_err(io_text)?;
-        Ok(Self { out, path, frames: 0, started: Instant::now(), flushed: Instant::now(), every_ms: 0.0, next_ms: 0.0, w, h })
+        Ok(Self { out, path, frames: 0, started: Instant::now(), flushed: Instant::now(), every_ms: 0.0, next_ms: 0.0, w, h, index: packed.then(Vec::new), pos: RAW_HEADER })
     }
 
     /// Time lapse: keep only one picture every `s` seconds, beginning with the first.
@@ -317,12 +368,21 @@ impl RawWriter {
             // in step with the beginning, also after a pause
             self.next_ms = ((t_ms / self.every_ms).floor() + 1.0) * self.every_ms;
         }
-        let mut buf = Vec::with_capacity(8 + f.raw.len() * 2);
-        buf.extend_from_slice(&t_ms.to_le_bytes());
-        for v in &f.raw {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
+        let buf = if self.index.is_some() {
+            packed_picture(t_ms, f)
+        } else {
+            let mut buf = Vec::with_capacity(8 + f.raw.len() * 2);
+            buf.extend_from_slice(&t_ms.to_le_bytes());
+            for v in &f.raw {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            buf
+        };
         self.out.write_all(&buf).map_err(io_text)?;
+        if let Some(i) = &mut self.index {
+            i.push((self.pos, t_ms));
+        }
+        self.pos += buf.len() as u64;
         // the first one at once: with a time lapse the next can be an hour away
         if self.frames == 0 || self.flushed.elapsed() >= FLUSH_EVERY {
             self.out.flush().map_err(io_text)?;
@@ -332,17 +392,25 @@ impl RawWriter {
         Ok(true)
     }
 
+    pub fn packed(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Size of the finished file.
     pub fn bytes(&self) -> u64 {
-        RAW_HEADER + self.frames * (8 + (self.w * self.h * 2) as u64)
+        self.pos + self.index.as_ref().map_or(0, |i| i.len() * 16 + INDEX_TAIL) as u64
     }
 
     pub fn finish(mut self) -> Result<(), String> {
+        if let Some(i) = &self.index {
+            self.out.write_all(&packed_index(self.pos, i)).map_err(io_text)?;
+        }
         self.out.flush().map_err(io_text)
     }
 }
 
-pub fn save_raw_single(f: &ThermalFrame, path: PathBuf) -> Result<(), String> {
-    let mut w = RawWriter::create(path.clone(), f.w, f.h)?;
+pub fn save_raw_single(f: &ThermalFrame, path: PathBuf, packed: bool) -> Result<(), String> {
+    let mut w = RawWriter::create(path.clone(), f.w, f.h, packed)?;
     let r = w.push(f).and_then(|_| w.finish());
     if r.is_err() {
         let _ = std::fs::remove_file(path);
@@ -358,8 +426,13 @@ pub struct RawReader {
     pub h: usize,
     pub frames: usize,
     pub duration_ms: f64,
-    /// The file ends in the middle of a picture (recording was cut off).
+    /// The file ends in the middle of a picture (recording was cut off). A packed one can also
+    /// be damaged from there on.
     pub cut_off: bool,
+    /// packed: where each picture is, and its time
+    index: Option<Vec<(u64, f64)>>,
+    /// packed: the list of pictures at the end is missing; what comes here is no picture
+    open_end: Option<u64>,
 }
 
 /// Longest time stamp taken seriously (about 115 days); anything else is file damage.
@@ -379,7 +452,9 @@ fn sane_time(t: f64, index: u64) -> f64 {
 impl RawReader {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut r = Self::open_quick(path)?;
-        if let Ok((t, _)) = r.read(r.frames - 1) {
+        if r.index.is_some() {
+            r.duration_ms = r.time_of(r.frames - 1);
+        } else if let Ok((t, _)) = r.read(r.frames - 1) {
             r.duration_ms = t;
         }
         Ok(r)
@@ -390,7 +465,8 @@ impl RawReader {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let mut hdr = [0u8; RAW_HEADER as usize];
         file.read_exact(&mut hdr).map_err(|_| tr("Datei zu kurz").to_string())?;
-        if &hdr[0..8] != RAW_MAGIC {
+        let packed = &hdr[0..8] == PACK_MAGIC;
+        if !packed && &hdr[0..8] != RAW_MAGIC {
             return Err(tr("keine Rohdaten-Aufnahme dieser App (.tcraw)").into());
         }
         let w = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
@@ -399,18 +475,77 @@ impl RawReader {
             return Err(tr("ungültige Bildgröße").into());
         }
         let len = file.metadata().map_err(|e| e.to_string())?.len();
+        if packed {
+            return Self::open_packed(file, path, w, h, len);
+        }
         let fsz = 8 + (w * h * 2) as u64;
         let frames = ((len.saturating_sub(RAW_HEADER)) / fsz) as usize;
         if frames == 0 {
             return Err(tr("keine Bilder in der Datei").into());
         }
         let cut_off = (len - RAW_HEADER) % fsz != 0;
-        Ok(Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off })
+        Ok(Self { file, path: path.to_path_buf(), w, h, frames, duration_ms: 0.0, cut_off, index: None, open_end: None })
+    }
+
+    fn open_packed(mut file: File, path: &Path, w: usize, h: usize, len: u64) -> Result<Self, String> {
+        let mut r = match read_index(&mut file, len) {
+            Some(index) => Self { file, path: path.to_path_buf(), w, h, frames: index.len(), duration_ms: 0.0, cut_off: false, index: Some(index), open_end: None },
+            None => {
+                let (index, end) = find_pictures(&mut file, w, h, len);
+                Self { file, path: path.to_path_buf(), w, h, frames: index.len(), duration_ms: 0.0, cut_off: end != len, index: Some(index), open_end: Some(end) }
+            }
+        };
+        // without the list the last picture can be one whose data only look complete
+        while r.open_end.is_some() && r.frames > 0 && r.read(r.frames - 1).is_err() {
+            let last = r.index.as_mut().and_then(Vec::pop);
+            (r.frames, r.cut_off, r.open_end) = (r.frames - 1, true, last.map(|l| l.0));
+        }
+        if r.frames == 0 {
+            return Err(tr("keine Bilder in der Datei").into());
+        }
+        Ok(r)
+    }
+
+    pub fn packed(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Bytes picture `index` takes up in the file.
+    pub fn bytes_of(&self, index: usize) -> u64 {
+        let Some(l) = &self.index else { return 8 + (self.w * self.h * 2) as u64 };
+        match (l.get(index), l.get(index + 1)) {
+            (Some(a), Some(b)) => b.0 - a.0,
+            _ => 0, // not worth another look into the file
+        }
+    }
+
+    fn read_packed(&mut self, pos: u64, i: u64) -> Result<(f64, ThermalFrame), String> {
+        let broken = || trf!("Bild {n} ist beschädigt", n = i + 1);
+        let mut head = [0u8; PACK_HEAD];
+        self.file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        self.file.read_exact(&mut head).map_err(|_| broken())?;
+        let len = picture_len(&head, self.w, self.h).ok_or_else(broken)?;
+        let mut data = vec![0u8; len];
+        self.file.read_exact(&mut data).map_err(|_| broken())?;
+        if crc32(crc32(0, &head[..16]), &data).to_le_bytes() != head[16..20] {
+            return Err(broken());
+        }
+        let raw = if head[4] == 0 {
+            (len == self.w * self.h * 2).then(|| data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        } else {
+            unpack(&data, self.w, self.h)
+        };
+        let t = sane_time(f64::from_le_bytes(head[8..16].try_into().unwrap()), i);
+        Ok((t, ThermalFrame { w: self.w, h: self.h, raw: raw.ok_or_else(broken)? }))
     }
 
     pub fn read(&mut self, index: usize) -> Result<(f64, ThermalFrame), String> {
         let fsz = 8 + (self.w * self.h * 2) as u64;
         let i = index.min(self.frames - 1) as u64;
+        if let Some(l) = &self.index {
+            let pos = l[i as usize].0;
+            return self.read_packed(pos, i);
+        }
         self.file.seek(SeekFrom::Start(RAW_HEADER + i * fsz)).map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; fsz as usize];
         self.file.read_exact(&mut buf).map_err(|e| e.to_string())?;
@@ -435,6 +570,9 @@ impl RawReader {
     }
 
     fn time_of(&mut self, index: usize) -> f64 {
+        if let Some(l) = &self.index {
+            return l.get(index).map_or(0.0, |p| sane_time(p.1, index as u64));
+        }
         let fsz = 8 + (self.w * self.h * 2) as u64;
         let mut b = [0u8; 8];
         if self.file.seek(SeekFrom::Start(RAW_HEADER + index as u64 * fsz)).is_ok() && self.file.read_exact(&mut b).is_ok() {
@@ -443,6 +581,73 @@ impl RawReader {
             0.0
         }
     }
+}
+
+/// Length of the data behind the head of a packed picture; `None` if it is none.
+fn picture_len(head: &[u8; PACK_HEAD], w: usize, h: usize) -> Option<usize> {
+    let len = u32::from_le_bytes(head[0..4].try_into().unwrap()) as usize;
+    (&head[5..8] == PICTURE_MARK && head[4] <= 1 && len <= w * h * 2).then_some(len)
+}
+
+/// The list at the end of a packed file, if it is there and undamaged.
+fn read_index(file: &mut File, len: u64) -> Option<Vec<(u64, f64)>> {
+    let tail_at = len.checked_sub(INDEX_TAIL as u64).filter(|p| *p >= RAW_HEADER)?;
+    let mut tail = [0u8; INDEX_TAIL];
+    file.seek(SeekFrom::Start(tail_at)).ok()?;
+    file.read_exact(&mut tail).ok()?;
+    let at = u64::from_le_bytes(tail[0..8].try_into().unwrap());
+    let n = u32::from_le_bytes(tail[8..12].try_into().unwrap()) as u64;
+    if &tail[16..] != INDEX_MAGIC || at < RAW_HEADER || at.checked_add(n * 16) != Some(tail_at) {
+        return None;
+    }
+    let mut b = vec![0u8; (n * 16) as usize];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut b).ok()?;
+    if crc32(crc32(0, &b), &tail[..12]).to_le_bytes() != tail[12..16] {
+        return None;
+    }
+    let list: Vec<(u64, f64)> = b.chunks_exact(16).map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), f64::from_le_bytes(c[8..].try_into().unwrap()))).collect();
+    let rising = list.windows(2).all(|p| p[0].0 < p[1].0) && list.iter().all(|p| p.0 >= RAW_HEADER && p.0 < at);
+    rising.then_some(list)
+}
+
+/// Goes from picture to picture until the end or the first damage; also returns where that is.
+fn find_pictures(file: &mut File, w: usize, h: usize, len: u64) -> (Vec<(u64, f64)>, u64) {
+    let (mut list, mut pos) = (Vec::new(), RAW_HEADER);
+    let mut head = [0u8; PACK_HEAD];
+    while file.seek(SeekFrom::Start(pos)).is_ok() && file.read_exact(&mut head).is_ok() {
+        let Some(n) = picture_len(&head, w, h) else { break };
+        let next = pos + (PACK_HEAD + n) as u64;
+        if next > len {
+            break;
+        }
+        list.push((pos, f64::from_le_bytes(head[8..16].try_into().unwrap())));
+        pos = next;
+    }
+    (list, pos)
+}
+
+/// Completes a packed recording that was never closed, so that it opens quickly from now on.
+/// Returns the number of pictures.
+pub fn repair_raw(path: &Path) -> Result<usize, String> {
+    let r = RawReader::open(path)?;
+    let (frames, end) = (r.frames, r.open_end);
+    let (Some(end), Some(index)) = (end, r.index) else { return Ok(frames) };
+    drop(r.file);
+    let mut f = OpenOptions::new().read(true).write(true).open(path).map_err(io_text)?;
+    let list = packed_index(end, &index);
+    // only half a picture or half a list may be dropped: behind damage in the middle others can follow
+    let rest = f.metadata().map_err(io_text)?.len() - end;
+    let mut half = Vec::new();
+    if rest >= (PACK_HEAD + r.w * r.h * 2) as u64 && rest <= list.len() as u64 {
+        f.seek(SeekFrom::Start(end)).and_then(|_| f.read_to_end(&mut half)).map_err(io_text)?;
+    }
+    if rest < (PACK_HEAD + r.w * r.h * 2) as u64 || !half.is_empty() && list.starts_with(&half) {
+        f.set_len(end).map_err(io_text)?;
+        f.seek(SeekFrom::Start(end)).map_err(io_text)?;
+        f.write_all(&list).map_err(io_text)?;
+    }
+    Ok(frames)
 }
 
 // ---------------------------------------------------------------- opening files for analysis
@@ -1294,9 +1499,9 @@ pub(super) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pic = |v: u16| ThermalFrame { w: 64, h: 48, raw: vec![v; 64 * 48] };
         let times = [3.0, 40.0, 1990.0, 2010.0, 2050.0, 3999.0, 4040.0, 9100.0, 9140.0, 10001.0];
-        for (every, want) in [(0.0, times.to_vec()), (2.0, vec![3.0, 2010.0, 4040.0, 9100.0, 10001.0])] {
-            let p = dir.join(format!("a{every}.tcraw"));
-            let mut w = RawWriter::create(p.clone(), 64, 48).unwrap().every(every);
+        for (every, packed, want) in [(0.0, times.to_vec()), (2.0, vec![3.0, 2010.0, 4040.0, 9100.0, 10001.0])].into_iter().flat_map(|(e, w)| [(e, false, w.clone()), (e, true, w)]) {
+            let p = dir.join(format!("a{every}{packed}.tcraw"));
+            let mut w = RawWriter::create(p.clone(), 64, 48, packed).unwrap().every(every);
             for (i, t) in times.iter().enumerate() {
                 assert_eq!(w.push_at(*t, &pic(19000 + i as u16)), Ok(true));
             }
@@ -1342,7 +1547,7 @@ pub(super) mod tests {
     }
 
     fn write_raw(p: &Path, frames: usize) {
-        let mut w = RawWriter::create(p.to_path_buf(), 4, 3).unwrap();
+        let mut w = RawWriter::create(p.to_path_buf(), 4, 3, false).unwrap();
         for i in 0..frames {
             assert!(w.push(&frame(18000 + i as u16 * 100)).unwrap());
         }
@@ -1367,14 +1572,14 @@ pub(super) mod tests {
         assert_eq!(free_base(&dir, "foto", &[".png", ".tcraw"]), "foto_2");
         std::fs::write(dir.join("foto_2.png"), b"x").unwrap();
         assert_eq!(free_base(&dir, "foto", &[".png", ".tcraw"]), "foto_3");
-        assert!(RawWriter::create(dir.join("foto.tcraw"), 4, 3).is_err());
+        assert!(RawWriter::create(dir.join("foto.tcraw"), 4, 3, false).is_err());
         assert_eq!(RawReader::open(&dir.join("foto.tcraw")).unwrap().frames, 1);
     }
 
     #[test]
     fn running_raw_recording_is_readable() {
         let p = test_dir("raw_live").join("a.tcraw");
-        let mut w = RawWriter::create(p.clone(), 4, 3).unwrap();
+        let mut w = RawWriter::create(p.clone(), 4, 3, false).unwrap();
         w.push(&frame(18000)).unwrap();
         w.flushed = Instant::now() - FLUSH_EVERY; // a second has passed
         w.push(&frame(18100)).unwrap();
@@ -1387,7 +1592,7 @@ pub(super) mod tests {
     #[test]
     fn first_picture_and_row_reach_the_disk_at_once() {
         let dir = test_dir("raw_first");
-        let mut w = RawWriter::create(dir.join("a.tcraw"), 4, 3).unwrap().every(3600.0);
+        let mut w = RawWriter::create(dir.join("a.tcraw"), 4, 3, false).unwrap().every(3600.0);
         w.push(&frame(18000)).unwrap();
         assert_eq!(RawReader::open(&dir.join("a.tcraw")).unwrap().frames, 1);
         let mut c = CsvLogger::create(dir.join("a.csv"), &["Zeit".into()], &CsvStyle { german: true }).unwrap();
@@ -1411,6 +1616,8 @@ pub(super) mod tests {
             next_ms: 0.0,
             w: 4,
             h: 3,
+            index: None,
+            pos: RAW_HEADER,
         };
         assert!(w.push(&frame(1)).is_err());
         assert_eq!(w.frames, 0);
@@ -1456,6 +1663,188 @@ pub(super) mod tests {
         }
     }
 
+    // ------------------------------------------------------------ packed files
+
+    /// Pictures of a moving scene, every one different.
+    fn scene(n: usize) -> Vec<ThermalFrame> {
+        let mut s = crate::sim::DemoScene::new();
+        (0..n).map(|i| s.frame(i as f64 * 0.2)).collect()
+    }
+
+    fn write_packed(p: &Path, frames: &[ThermalFrame], finish: bool) -> u64 {
+        let _ = std::fs::remove_file(p);
+        let mut w = RawWriter::create(p.to_path_buf(), frames[0].w, frames[0].h, true).unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            assert!(w.push_at(i as f64 * 40.0 + 0.125, f).unwrap());
+        }
+        let bytes = w.bytes();
+        if finish {
+            w.finish().unwrap();
+        } else {
+            w.out.flush().unwrap(); // as after a crash
+        }
+        bytes
+    }
+
+    #[test]
+    fn packed_recording_is_the_same_bit_by_bit() {
+        let dir = test_dir("pack");
+        let (a, b) = (dir.join("a.tcraw"), dir.join("b.tcraw"));
+        let mut frames = scene(6);
+        // nothing to gain here: stored as it is
+        let mut z = 1u32;
+        frames[3].raw.iter_mut().for_each(|v| {
+            z = z.wrapping_mul(1664525).wrapping_add(1013904223);
+            *v = (z >> 16) as u16;
+        });
+        let bytes = write_packed(&a, &frames, true);
+        assert_eq!(bytes, std::fs::metadata(&a).unwrap().len());
+        let mut plain = RawWriter::create(b.clone(), 256, 192, false).unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            plain.push_at(i as f64 * 40.0 + 0.125, f).unwrap();
+        }
+        assert!(bytes < plain.bytes() * 6 / 10, "{bytes} von {}", plain.bytes());
+        plain.finish().unwrap();
+        let (mut a, mut b) = (RawReader::open(&a).unwrap(), RawReader::open(&b).unwrap());
+        assert!(a.packed() && !b.packed() && !a.cut_off);
+        assert_eq!((a.w, a.h, a.frames, a.duration_ms), (b.w, b.h, b.frames, b.duration_ms));
+        assert!(a.bytes_of(3) <= (PACK_HEAD + 256 * 192 * 2) as u64);
+        // in any order
+        for i in [5, 0, 3, 2, 4, 1, 1, 99] {
+            let ((ta, fa), (tb, fb)) = (a.read(i).unwrap(), b.read(i).unwrap());
+            assert!(ta == tb && fa.raw == fb.raw && fa.raw == frames[i.min(5)].raw, "Bild {i}");
+        }
+        for t in [-1.0, 0.0, 0.125, 40.0, 41.0, 160.2, 1e6] {
+            assert_eq!(a.index_at(t), b.index_at(t), "Zeit {t}");
+        }
+    }
+
+    /// Every cut in the last pictures and in the list: whole pictures stay, and it is said.
+    #[test]
+    fn packed_recording_cut_anywhere() {
+        let dir = test_dir("pack_cut");
+        let p = dir.join("a.tcraw");
+        let frames: Vec<ThermalFrame> = (0..4).map(|i| frame(18000 + i * 100)).collect();
+        write_packed(&p, &frames, true);
+        let good = std::fs::read(&p).unwrap();
+        let ends: Vec<u64> = {
+            let l = RawReader::open(&p).unwrap().index.unwrap();
+            l.iter().skip(1).map(|e| e.0).chain([good.len() as u64 - 4 * 16 - INDEX_TAIL as u64]).collect()
+        };
+        for n in 0..good.len() {
+            std::fs::write(&p, &good[..n]).unwrap();
+            let whole = ends.iter().filter(|e| **e <= n as u64).count();
+            match RawReader::open(&p) {
+                Ok(mut r) => {
+                    assert_eq!(r.frames, whole, "{n} Byte");
+                    assert_eq!(r.cut_off, !ends.contains(&(n as u64)));
+                    for (i, f) in frames.iter().enumerate().take(whole) {
+                        assert!(r.read(i).unwrap().1.raw == f.raw);
+                    }
+                    assert_eq!(r.duration_ms, (whole - 1) as f64 * 40.0 + 0.125);
+                }
+                Err(_) => assert_eq!(whole, 0, "{n} Byte"),
+            }
+            // completing it keeps the pictures and is needed only once
+            if whole > 0 {
+                assert_eq!(repair_raw(&p).unwrap(), whole);
+                let mut r = RawReader::open(&p).unwrap();
+                assert_eq!((r.frames, r.cut_off, r.open_end), (whole, false, None));
+                assert!(r.read(whole - 1).unwrap().1.raw == frames[whole - 1].raw);
+            }
+        }
+    }
+
+    /// A changed byte anywhere is noticed; it never costs more than the picture it is in.
+    #[test]
+    fn packed_recording_with_a_changed_byte() {
+        let dir = test_dir("pack_bit");
+        let p = dir.join("a.tcraw");
+        let frames: Vec<ThermalFrame> = (0..4).map(|i| frame(18000 + i * 100)).collect();
+        write_packed(&p, &frames, true);
+        let good = std::fs::read(&p).unwrap();
+        let starts: Vec<u64> = RawReader::open(&p).unwrap().index.unwrap().iter().map(|e| e.0).collect();
+        let end = good.len() - 4 * 16 - INDEX_TAIL;
+        for at in 0..good.len() {
+            let mut b = good.clone();
+            b[at] ^= 0x10;
+            std::fs::write(&p, &b).unwrap();
+            let Ok(mut r) = RawReader::open(&p) else {
+                assert!(at < 16, "Byte {at}");
+                continue;
+            };
+            if at < 16 {
+                continue; // another size: no picture fits, or it is not this format
+            }
+            assert_eq!(r.frames, 4, "Byte {at}");
+            for (i, f) in frames.iter().enumerate() {
+                let hit = at < end && at >= starts[i] as usize && starts.get(i + 1).is_none_or(|n| at < *n as usize);
+                match r.read(i) {
+                    Ok((_, g)) => assert!(!hit && g.raw == f.raw, "Byte {at}, Bild {i}"),
+                    Err(e) => assert!(hit && e.contains(&format!("Bild {}", i + 1)), "Byte {at}, Bild {i}: {e}"),
+                }
+            }
+            // the same without the list: readable up to the damage
+            if (24..end).contains(&at) {
+                std::fs::write(&p, &b[..end]).unwrap();
+                let hit = starts.iter().filter(|s| **s <= at as u64).count() - 1;
+                match RawReader::open(&p) {
+                    Ok(mut r) => {
+                        assert!(r.frames >= hit.max(1));
+                        assert!((0..hit).all(|i| r.read(i).unwrap().1.raw == frames[i].raw));
+                        assert!(r.frames == 4 || r.cut_off);
+                    }
+                    Err(_) => assert_eq!(hit, 0),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_recording_survives_a_crash() {
+        let dir = test_dir("pack_crash");
+        let p = dir.join("a.tcraw");
+        let frames = scene(5);
+        write_packed(&p, &frames, false);
+        // while it is running, and after a crash in the middle of the next picture
+        assert_eq!(RawReader::open(&p).unwrap().frames, 5);
+        let half = packed_picture(200.0, &frames[0]);
+        OpenOptions::new().append(true).open(&p).unwrap().write_all(&half[..half.len() / 2]).unwrap();
+        let mut r = RawReader::open(&p).unwrap();
+        assert!(r.cut_off && r.frames == 5 && r.read(4).unwrap().1.raw == frames[4].raw);
+        drop(r);
+        assert_eq!(repair_raw(&p), Ok(5));
+        let r = RawReader::open(&p).unwrap();
+        assert!(!r.cut_off && r.open_end.is_none() && r.frames == 5);
+        drop(r);
+        // damage in the middle without a list: nothing behind it is thrown away
+        write_packed(&p, &frames, false);
+        let mut b = std::fs::read(&p).unwrap();
+        b[30_000..30_100].fill(0);
+        let second = RawReader::open(&p).unwrap().index.unwrap()[1].0 as usize;
+        b[second..second + 8].fill(0);
+        std::fs::write(&p, &b).unwrap();
+        let _ = repair_raw(&p);
+        assert!(std::fs::read(&p).unwrap() == b);
+        // an old recording is never touched
+        write_raw(&dir.join("alt.tcraw"), 3);
+        let old = std::fs::read(dir.join("alt.tcraw")).unwrap();
+        assert_eq!(repair_raw(&dir.join("alt.tcraw")), Ok(3));
+        assert_eq!(std::fs::read(dir.join("alt.tcraw")).unwrap(), old);
+    }
+
+    #[test]
+    fn plain_files_look_as_always() {
+        let p = test_dir("raw_bytes").join("a.tcraw");
+        let mut w = RawWriter::create(p.clone(), 4, 3, false).unwrap();
+        w.push_at(1.5, &frame(18000)).unwrap();
+        w.finish().unwrap();
+        let mut want = b"TCRAW001\x04\0\0\0\x03\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        want.extend(1.5f64.to_le_bytes());
+        want.extend((0..12u16).flat_map(|i| (18000 + i).to_le_bytes()));
+        assert_eq!(std::fs::read(p).unwrap(), want);
+    }
+
     #[test]
     fn series_skips_damaged_files() {
         let dir = test_dir("series");
@@ -1476,7 +1865,7 @@ pub(super) mod tests {
         let dir = test_dir("series_gross");
         let paths: Vec<PathBuf> = (0..5).map(|n| dir.join(format!("{n}.tcraw"))).collect();
         for (n, count) in [3usize, 1, 7, 1, 2].into_iter().enumerate() {
-            let mut w = RawWriter::create(paths[n].clone(), 4, 3).unwrap();
+            let mut w = RawWriter::create(paths[n].clone(), 4, 3, n % 2 == 0).unwrap();
             for i in 0..count {
                 w.push_at(i as f64 * 40.0 + if n == 2 { 5.0 } else { 0.0 }, &frame(18000 + (n * 100 + i) as u16)).unwrap();
             }

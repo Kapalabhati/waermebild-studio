@@ -1,5 +1,6 @@
 //! Temperature maths: raw sensor values, emissivity correction, palettes and statistics.
 
+use crate::calib::Calibration;
 use crate::lang::{decimal, tr, txt};
 
 use eframe::egui::Color32;
@@ -66,6 +67,8 @@ pub struct EmissionSettings {
     pub distance_m: f32,
     pub humidity: f32,
     pub offset_c: f32,
+    /// comes last, after the offset
+    pub cal: Calibration,
 }
 
 impl Default for EmissionSettings {
@@ -77,11 +80,24 @@ impl Default for EmissionSettings {
             distance_m: 1.0,
             humidity: 0.5,
             offset_c: 0.0,
+            cal: Calibration::NONE,
         }
     }
 }
 
 impl EmissionSettings {
+    /// Object temperature in °C for an apparent one in Kelvin, with everything that is set.
+    #[inline]
+    pub fn object_c(&self, t_app: f32) -> f32 {
+        self.cal.apply(self.before_cal_c(t_app))
+    }
+
+    /// The same without the calibration: what its points call the shown temperature.
+    #[inline]
+    pub fn before_cal_c(&self, t_app: f32) -> f32 {
+        self.correct_kelvin(t_app) - 273.15 + self.offset_c
+    }
+
     /// Simple estimate of atmospheric transmission for the 8-14 µm band.
     pub fn transmission(&self) -> f32 {
         let alpha = 0.002 + 0.006 * self.humidity.clamp(0.0, 1.0);
@@ -124,7 +140,7 @@ impl EmissionSettings {
         let (wr, wa) = (p4(self.reflected_c as f64 + 273.15), p4(self.ambient_c as f64 + 273.15));
         // radiation of the surface, without the air in between
         let surface = (p4(t_app as f64) - (1.0 - tau) * wa) / tau;
-        let object = (true_c - self.offset_c) as f64 + 273.15;
+        let object = (self.cal.invert(true_c) - self.offset_c) as f64 + 273.15;
         let solve = |k: f64| (surface - wr) / (p4(k) - wr);
         // the same if the camera were wrong by one kelvin
         let camera = ((p4(t_app as f64 + 1.0) - p4(t_app as f64)) / tau / (p4(object) - wr)).abs();
@@ -185,7 +201,7 @@ impl TempLut {
         let mut table = Vec::with_capacity(65536);
         for r in 0..65536u32 {
             let k = r as f32 / 64.0;
-            table.push(s.correct_kelvin(k) - 273.15 + s.offset_c);
+            table.push(s.object_c(k));
         }
         Self { table, settings: *s }
     }
@@ -596,7 +612,7 @@ mod tests {
     }
 
     fn settings(emissivity: f32, reflected_c: f32, ambient_c: f32, distance_m: f32, humidity: f32) -> EmissionSettings {
-        EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c: 0.0 }
+        EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, ..Default::default() }
     }
 
     /// What a camera sees of an object (radiation model written down independently, in f64):
@@ -760,7 +776,7 @@ mod tests {
     /// Results of version 0.6.0: with unchanged settings a reading must never change.
     #[test]
     fn same_temperatures_as_before() {
-        let s = |emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c| EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c };
+        let s = |emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c| EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c, ..Default::default() };
         for (s, want) in [
             (EmissionSettings::default(), [-26.63411, 7.2294006, 23.823975, 51.41983, 105.1517, 360.2762]),
             (s(0.79, 35.0, 10.0, 5.0, 0.8, -1.5), [-52.456787, -2.125183, 19.578003, 53.55838, 115.70862, 391.6959]),
@@ -771,6 +787,27 @@ mod tests {
                 assert!((lut.c(raw) - want).abs() < 1e-3, "{s:?} {raw}: {} statt {want}", lut.c(raw));
             }
         }
+    }
+
+    /// The calibration comes after everything else, for every raw value and every emissivity.
+    #[test]
+    fn calibration_comes_last() {
+        let cal = Calibration::NONE.with(20.0, 21.0).unwrap().with(80.0, 77.0).unwrap();
+        for e in [0.95, 0.4] {
+            let plain = EmissionSettings { emissivity: e, offset_c: 1.5, ..Default::default() };
+            let with = EmissionSettings { cal, ..plain };
+            let (a, b) = (TempLut::build(&plain), TempLut::build(&with));
+            assert!(a.table.iter().zip(&b.table).all(|(a, b)| cal.apply(*a) == *b));
+            assert!(b.table.windows(2).all(|w| w[1] >= w[0]));
+            // one point works like an offset
+            let one = TempLut::build(&EmissionSettings { cal: Calibration::NONE.with(50.0, 52.0).unwrap(), ..plain });
+            let offset = TempLut::build(&EmissionSettings { offset_c: 3.5, ..plain });
+            assert!(one.table.iter().zip(&offset.table).all(|(a, b)| (a - b).abs() < 1e-3));
+        }
+        // the emissivity found makes the reading true, calibration included
+        let s = EmissionSettings { cal, offset_c: 1.5, ..Default::default() };
+        let r = s.solve_emissivity(273.15 + 60.0, 70.0).unwrap();
+        assert!((EmissionSettings { emissivity: r.eps, ..s }.object_c(273.15 + 60.0) - 70.0).abs() < 0.02);
     }
 
     #[test]

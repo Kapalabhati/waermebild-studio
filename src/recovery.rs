@@ -2,7 +2,7 @@
 //! power cut): a small note next to the settings names them, the next start completes them.
 
 use crate::lang::{self, tr, trf};
-use crate::record::{repair_avi, write_whole, RawReader};
+use crate::record::{repair_avi, repair_raw, write_whole};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -75,7 +75,7 @@ fn complete(p: &Path) -> String {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let result = match ext.as_str() {
         "avi" => repair_avi(p).map(|n| lang::pictures(n)),
-        "tcraw" => RawReader::open(p).map(|r| lang::pictures(r.frames)),
+        "tcraw" => repair_raw(p).map(|n| lang::pictures(n)),
         _ => Ok(tr("Werte bis zum Abbruch").into()),
     };
     match result {

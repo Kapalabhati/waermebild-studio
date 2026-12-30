@@ -67,6 +67,7 @@ mit hellem und dunklem Design.
 - *neu in Version 0.9.0:* Taupunkt als Isotherme, Farbbereich an der Farbskala ziehen, Farben nach Häufigkeit,
   Emissionsgrad aus einer bekannten Temperatur berechnen, Vollbild mit großen Messwerten (F11), Bild mit dem Mausrad
   vergrößern
+- *nach Version 0.10.1 dazugekommen:* Abgleich mit mehreren Messpunkten aus angezeigter und wahrer Temperatur
 
 **Messen**
 - bis zu 16 Messpunkte, Messbereiche und Messlinien, jeweils mit Alarmgrenzen
@@ -88,6 +89,7 @@ mit hellem und dunklem Design.
 - Rohdaten-Aufzeichnung (`.tcraw`) samt Emissionswerten und Messwerkzeugen, Temperatur-Tabelle pro Bild (`.csv`)
 - *neu in Version 0.9.0:* Zeitraffer für Rohdaten, ein Bild alle 0 bis 3600 Sekunden; Rohdaten bei Alarm mit bis zu 60 Sekunden
   Vorlauf
+- *nach Version 0.10.1 dazugekommen:* Rohdaten verlustfrei verkleinern (ab Werk aus)
 - *neu in Version 0.10.0:* jedes Bild der Kamera im Video und in dessen Messwert-Datei, auch wenn das Fenster beschäftigt ist
 - fortlaufendes Temperatur-Protokoll als CSV
 - lange Videos werden vor 2 GB in einer neuen Datei fortgesetzt
@@ -206,8 +208,9 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 ## Dateiformate
 
 - **`.tcraw`**: Kopf mit `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert;
-  danach je Bild die Zeit in ms (f64) und die Rohwerte (u16, Kelvin × 64)
-- **`.tcraw.txt`**: Startzeit, Emissionswerte und Messwerkzeuge zur Aufnahme als lesbarer Text
+  danach je Bild die Zeit in ms (f64) und die Rohwerte (u16, Kelvin × 64); verkleinerte Dateien beginnen mit `TCRAW002`,
+  siehe [Handbuch](docs/HANDBUCH.md#18-dateien-und-formate)
+- **`.tcraw.txt`**: Startzeit, Emissionswerte, Messwerkzeuge und Abgleich zur Aufnahme als lesbarer Text
 - **Temperatur-Tabelle `.csv`**: eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen
 
 ## Aufbau des Quellcodes
@@ -216,16 +219,18 @@ Das Programm liegt danach unter `target/release/waermebild-studio.exe`.
 src/
 ├── main.rs       Programmstart, Kommandozeile (--screenshot, --size, --lang, --theme)
 ├── app.rs        Hauptfenster, Messwerkzeuge, Aufnahme, Auswertung
-├── app/          alarm (Alarme), batch (viele Aufnahmen auswerten), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
+├── app/          alarm (Alarme), batch (viele Aufnahmen auswerten), calib (Abgleich), compare (Vergleich), edit (Griffe, Rückgängig, ΔT), event (Rohdaten bei Alarm),
 │                 export (Video/Bilder), full (Vollbild), gallery (Übersicht), known (ε aus Temperatur),
 │                 marks (Marken), rate (schnelle Änderung), scale (Farbskala), video (Videobilder), zoom (Vergrößern),
 │                 help (Tasten, Hilfe), report (Messbericht), session (Begleitdatei, Vorlagen, Materialien)
 ├── camera.rs     Kamera über den Windows-Kameratreiber (UVC) und Demo-Quelle
 ├── usbcam.rs     Kamera direkt per USB (libusbK/WinUSB)
 ├── thermal.rs    Rohwerte → Temperatur, Emissionskorrektur, Paletten, Materialliste
+├── calib.rs      Abgleich mit mehreren Messpunkten
 ├── overlay.rs    Beschriftung der Bilder (Messwerte, Farbskala, Zeit)
 ├── chart.rs      Temperaturverlauf
 ├── record.rs     Foto, Video (AVI/MJPEG), Rohdaten, CSV, Protokoll
+├── pack.rs       Rohbilder verlustfrei verkleinern
 ├── recovery.rs   Aufnahmen nach einem Absturz vervollständigen
 ├── settings.rs   Einstellungsdatei
 ├── lang.rs       Sprache der Oberfläche, englische Texte in lang/en.rs

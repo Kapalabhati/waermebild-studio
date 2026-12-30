@@ -270,7 +270,7 @@ mod tests {
     fn stopped_picture_does_not_stop_the_export() {
         let (mut app, _cmds, dir) = test_app("ausgabe_standbild");
         let raw = dir.join("a.tcraw");
-        let mut w = RawWriter::create(raw.clone(), 64, 48).unwrap();
+        let mut w = RawWriter::create(raw.clone(), 64, 48, false).unwrap();
         for i in 0..3u16 {
             w.push(&ThermalFrame { w: 64, h: 48, raw: vec![19000 + i * 300; 64 * 48] }).unwrap();
         }

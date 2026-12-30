@@ -232,7 +232,8 @@ Näherung für 8–14 µm; Nebel, Rauch und Dampf erfasst sie nicht.
 ### 4.5 Korrektur (Offset)
 
 Ein fester Zuschlag von −20 bis +20 K auf alle Werte. Nur benutzen, wenn eine Vergleichsmessung bei passendem Emissionsgrad
-eine gleichbleibende Abweichung zeigt. Ein falscher Emissionsgrad lässt sich damit nicht heilen, denn sein Fehler ändert sich
+eine gleichbleibende Abweichung zeigt. Ändert sie sich mit der Temperatur, hilft der
+[Abgleich mit mehreren Messpunkten](#49-abgleich-mit-mehreren-messpunkten). Ein falscher Emissionsgrad lässt sich damit nicht heilen, denn sein Fehler ändert sich
 mit der Temperatur.
 
 ### 4.6 Emissionsgrad selbst bestimmen
@@ -279,6 +280,46 @@ kältester Punkt richten sich weiter nach dem Wert des ganzen Bildes.
 
 **Unterschiede sind verlässlicher als einzelne Werte.** Zwei gleiche Bauteile mit gleicher Oberfläche lassen sich gut
 vergleichen, auch wenn der Emissionsgrad nicht genau stimmt.
+
+### 4.9 Abgleich mit mehreren Messpunkten
+
+*Nach Version 0.10.1 dazugekommen.* Weicht die Anzeige bei verschiedenen Temperaturen verschieden stark ab, gleicht das eine
+Liste von Paaren aus: angezeigte und wahre Temperatur. Ohne Punkte bleibt alles, wie es war.
+
+![Abgleich mit drei Punkten im Reiter Emission](images/abgleich.jpg)
+
+1. Zuerst Emissionsgrad, reflektierte Temperatur und Luft richtig einstellen. Ein falscher Emissionsgrad gehört nicht in den
+   Abgleich, denn dessen Punkte gelten für alle Oberflächen.
+2. Eine matte Fläche auf eine Temperatur bringen, warten, bis sie sich nicht mehr ändert, und mit dem Kontaktthermometer messen.
+3. **Emission → Abgleich mit Messpunkten:** Der Knopf **⌖ … einsetzen** trägt den Wert des angeklickten Messwerkzeugs, sonst
+   der Bildmitte, unter **Angezeigt** ein. Daneben die Temperatur des Thermometers als **Wahr** eintragen, **Punkt hinzufügen**.
+4. Bei anderen Temperaturen wiederholen, am besten am unteren und oberen Ende des Bereichs, den man braucht. Möglich sind 12 Punkte.
+
+**So wird gerechnet:** Rohwert → Emissionsgrad und Luft → Offset → Abgleich. Ein vorhandener Offset wirkt also wie bisher, und
+**Angezeigt** meint den Wert mit Offset, aber ohne Abgleich.
+
+| Wo | Was gilt |
+|---|---|
+| auf einem Punkt | genau die wahre Temperatur |
+| zwischen zwei Punkten | die Abweichung ändert sich gleichmäßig vom einen zum anderen |
+| unter dem niedrigsten, über dem höchsten Punkt | die Abweichung dieses Punkts, unverändert. Weit außerhalb ist das nur eine Annahme |
+| nur ein Punkt | überall dieselbe Abweichung, wie ein Offset |
+
+**Abgewiesen** werden Punkte, die sich widersprechen: angezeigte Werte mit weniger als 1 K Abstand, eine wahre Temperatur, die
+gleich bleibt oder sinkt, obwohl mehr angezeigt wird, und Paare, zwischen denen die wahre Temperatur mehr als fünfmal so schnell
+oder so langsam steigen würde wie die angezeigte. Zum Ändern den alten Punkt mit 🗑 löschen; Strg+Z holt ihn zurück.
+
+Der Abgleich gilt für alles: Bild, Messwerkzeuge (auch mit eigenem ε), Alarme, Verlauf, Protokoll, Fotos, Videos, Bericht,
+Webseite und CAN. Rohdaten enthalten weiter die unveränderten Werte der Kamera.
+
+**Aufnahmen behalten ihren Abgleich.** Er steht in der Begleitdatei und gilt beim Öffnen sofort, ohne Rückfrage; ältere Aufnahmen
+werden ohne Abgleich gezeigt. Punkte, die man dabei ändert, gelten nur für die offene Aufnahme, außer man drückt **Auch für das
+Live-Bild verwenden**. Mit dem Live-Bild kommt der Abgleich der Kamera zurück. Fehlt die Begleitdatei, gilt der jetzige. Eine
+Serie verwendet den Abgleich ihrer ersten Datei. Messvorlagen enthalten keinen, und **Zurücksetzen (ε 0,95 · 22 °C · 1 m)** lässt
+ihn stehen. Programmversionen bis 0.10.1 kennen ihn nicht und zeigen die Werte ohne ihn.
+
+*Nur mit der Demo-Szene geprüft, noch nicht mit einer echten Kamera und einem Vergleichsthermometer. Der Abgleich gehört zu einer
+Kamera: Wer sie wechselt, muss ihn löschen oder neu aufnehmen.*
 
 ---
 
@@ -544,12 +585,30 @@ Videos und Fotos ohne Rohdaten sind nur Bilder. Emissionsgrad und Messwerkzeuge 
 | **Intervall** | alle 10 s, Anzahl 0 | 0 heißt unbegrenzt |
 | **Video: Größe** | 3× | mit Messwerten als CSV |
 | **Rohdaten: Zeitraffer** | 0 s | 0 zeichnet jedes Bild auf, siehe unten |
+| **Rohdaten verlustfrei verkleinern** | aus | *nach Version 0.10.1 dazugekommen*, siehe unten |
 | **Protokoll: Eintrag alle** | 1 s | bei Messungen über Tage 10 s oder mehr |
 
 **Zeitraffer für Rohdaten** (*neu in Version 0.9.0*): **Ein Bild alle … s** nimmt nur in diesem Abstand ein Bild auf, das
 erste sofort. Alles liegt in einer einzigen Datei, jedes Bild mit seiner Zeit. Mit 10 s braucht ein Tag etwa 850 MB, mit 60 s
 etwa 140 MB. Was zwischen zwei Bildern geschieht, fehlt in der Datei; Alarme, Verlauf und Protokoll arbeiten weiter mit jedem
 Bild. Der Abstand lässt sich nur vor der Aufnahme ändern. Beim Abspielen helfen die Geschwindigkeiten 60× und 600×.
+
+**Rohdaten verlustfrei verkleinern** (*nach Version 0.10.1 dazugekommen*): Neue Rohdaten brauchen weniger Platz, auch die von
+Fotos, Intervall-Serien und Alarmen. Jeder Wert bleibt auf das Bit genau erhalten. Wie viel es bringt, hängt vom Rauschen der
+Kamera ab, denn Rauschen lässt sich nicht verkleinern:
+
+| Rauschen (Demo-Szene, künstlich, 1 σ) | Ersparnis |
+|---|---|
+| 0,04 K | 72 % |
+| 0,1 K | 66 % |
+| 0,2 K | 60 % |
+| 0,5 K | 53 % |
+| 1 K | 47 % |
+
+*Mit Aufnahmen echter Kameras ist das noch nicht gemessen.* Die Dateien heißen weiter `.tcraw` und werden wie andere geöffnet.
+**Programmversionen bis 0.10.1 können sie nicht lesen,** deshalb ist die Einstellung ab Werk aus. Die Angabe, wie viele Stunden
+Platz haben, rechnet vor der Aufnahme ohne Ersparnis. Jedes Bild hat eine Prüfsumme: Ein beschädigtes wird gemeldet und
+weggelassen, die übrigen bleiben lesbar. Fehlt das Ende der Datei, ist sie bis zu dieser Stelle lesbar.
 
 **Video: jedes Bild** (*neu in Version 0.10.0*): Das Video enthält jedes Bild der Kamera, auch wenn das Fenster gerade
 beschäftigt ist, und die Messwert-Datei zu jedem Bild eine Zeile. Uhrzeit und Geschwindigkeit richten sich nach der Zeit der
@@ -564,14 +623,15 @@ Aufnahme, nicht nach der des Zeichnens.
 
 ### 9.3 Begleitdatei
 
-Neben jeder Rohdaten-Datei liegt `….tcraw.txt` mit Startzeit, Emissionswerten und Messwerkzeugen. Beide Dateien zusammen
-aufheben. Fehlt sie, öffnet sich die Aufnahme mit den jetzigen Einstellungen.
+Neben jeder Rohdaten-Datei liegt `….tcraw.txt` mit Startzeit, Emissionswerten, Messwerkzeugen und dem
+[Abgleich](#49-abgleich-mit-mehreren-messpunkten). Beide Dateien zusammen aufheben. Fehlt sie, öffnet sich die Aufnahme mit den jetzigen Einstellungen.
 
 ### 9.4 Damit nichts verloren geht
 
 - **Laufend gesichert:** Rohdaten und CSV-Dateien erreichen etwa jede Sekunde den Datenträger, Videos etwa alle zwei
   Sekunden. Nach einem Absturz fehlt höchstens der letzte Moment.
-- **Nach einem Absturz** ergänzt der nächste Start unterbrochene Videos, damit sie abspielbar sind, und nennt die Dateien.
+- **Nach einem Absturz** ergänzt der nächste Start unterbrochene Videos und verkleinerte Rohdaten, damit sie sich normal öffnen
+  lassen, und nennt die Dateien.
 - **Wenig Platz:** Unter 2 GB warnt das Programm. Unter 200 MB schließt es alle Aufnahmen ab und startet keine neuen;
   einzelne Fotos bleiben möglich.
 - **Schreibfehler** beenden die betroffene Aufnahme mit einer Meldung im roten Streifen. Eine Intervall-Serie endet erst,
@@ -640,7 +700,8 @@ das gezeigte Bild ab.
    Werkzeugs.
 4. **fest ±** hält die Farben gleich, **Speichern (Bild und Tabelle)** legt das Ergebnis ab.
 
-Beide Bilder werden mit den jetzigen Emissionswerten berechnet und müssen gleich gedreht sein. Kamera und Objekt dürfen sich
+Beide Bilder werden mit den jetzigen Emissionswerten berechnet, jedes mit seinem eigenen
+[Abgleich](#49-abgleich-mit-mehreren-messpunkten), und müssen gleich gedreht sein. Kamera und Objekt dürfen sich
 dazwischen nicht bewegen.
 
 ### 10.4 Messbericht
@@ -679,7 +740,8 @@ Messwerkzeugen und zeigt je Aufnahme eine Zeile.
 
 1. **Ordner** wählen; vorgegeben ist der Speicherort. **mit Unterordnern** nimmt auch Intervall-Serien, jedes Foto wird eine Zeile.
 2. **Messwerkzeuge**: die jetzigen oder eine [Messvorlage](#63-messvorlagen), jeweils mit ihren Emissionswerten. **Emissionswerte
-   jeder Aufnahme verwenden** nimmt stattdessen die Werte aus den Begleitdateien, wo es welche gibt.
+   jeder Aufnahme verwenden** nimmt stattdessen die Werte aus den Begleitdateien, wo es welche gibt. Der
+   [Abgleich](#49-abgleich-mit-mehreren-messpunkten) stammt immer aus der Begleitdatei.
 3. **Auswerten**. Jedes Bild wird gelesen, eine Stunde Rohdaten braucht meist unter einer Minute. Man kann das Fenster schließen
    und weiterarbeiten. **Abbrechen** behält, was fertig ist.
 4. **Als CSV speichern** schreibt `auswertung_….csv` in den Speicherort, in der eingestellten Einheit.
@@ -768,7 +830,8 @@ Wer Werkzeuge hinzufügt, löscht oder umbenennt, muss die DBC-Datei neu exporti
 
 ### Langzeitmessung über Nacht
 
-1. Freien Platz im Reiter **Aufnahme** prüfen. Rohdaten brauchen fast 9 GB je Stunde.
+1. Freien Platz im Reiter **Aufnahme** prüfen. Rohdaten brauchen fast 9 GB je Stunde, mit **Rohdaten verlustfrei
+   verkleinern** deutlich weniger.
 2. Meist genügen Rohdaten mit **Zeitraffer** 60 s (*neu in Version 0.9.0*) oder **Intervall-Fotos** alle 60 s
    mit Rohdaten, dazu das **Protokoll** alle 10 s.
 3. In Windows den Ruhezustand abschalten.
@@ -927,7 +990,12 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 **`.tcraw`** – Kopf: `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert. Danach je Bild die Zeit in ms
 (f64) und die Rohwerte (u16, Kelvin × 64).
 
-**`.tcraw.txt`** – lesbarer Text: Startzeit, Emissionswerte und Messwerkzeuge, bei Alarm-Aufzeichnungen auch die Alarme.
+**`.tcraw`, verkleinert** (*nach Version 0.10.1 dazugekommen*) – Kopf wie oben, aber `TCRAW002`. Danach je Bild: Länge der Daten
+(u32), Art (u8: 0 = Rohwerte wie oben, 1 = gepackt), `WBF`, Zeit in ms (f64), CRC-32 über diese 16 Byte und die Daten (u32), die
+Daten. Am Ende steht das Verzeichnis: je Bild Stelle in der Datei (u64) und Zeit (f64), dann Beginn des Verzeichnisses (u64),
+Anzahl (u32), CRC-32 (u32), `WBSINDEX`. Jedes Bild ist für sich gepackt, das Verfahren steht in `src/pack.rs`.
+
+**`.tcraw.txt`** – lesbarer Text: Startzeit, Emissionswerte, Messwerkzeuge und Abgleich (`abgleich = angezeigt>wahr …` in °C), bei Alarm-Aufzeichnungen auch die Alarme.
 
 **Temperatur-Tabelle `.csv`** – eine Zeile pro Bildzeile, Werte in °C nach allen Korrekturen.
 
@@ -942,6 +1010,7 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 
 | Begriff | Bedeutung |
 |---|---|
+| **Abgleich** | Ausgleich der Abweichung der Kamera an mehreren Temperaturen |
 | **Botschaft** | ein Datenpaket auf dem CAN-Bus |
 | **DBC** | Datei, die einem Messsystem die CAN-Botschaften erklärt |
 | **Emissionsgrad ε** | wie gut eine Oberfläche Wärme abstrahlt, 0 bis 1 |

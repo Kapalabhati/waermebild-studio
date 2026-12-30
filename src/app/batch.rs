@@ -29,6 +29,8 @@ struct Summary {
     frames: usize,
     unreadable: usize,
     cut_off: bool,
+    /// of a packed file more than the last picture can be missing
+    packed: bool,
     secs: f64,
     emissivity: f32,
     max: f32,
@@ -64,7 +66,9 @@ impl Summary {
         if self.unreadable > 0 {
             t.push(trf!("{frames} nicht lesbar", frames = lang::pictures(self.unreadable)));
         }
-        if self.cut_off {
+        if self.cut_off && self.packed {
+            t.push(trf!("nur die ersten {frames} lesbar", frames = lang::pictures(self.frames + self.unreadable)));
+        } else if self.cut_off {
             t.push(tr("letztes Bild unvollständig, weggelassen").to_string());
         }
         t.join(", ")
@@ -185,6 +189,8 @@ fn evaluate_file(path: &std::path::Path, plan: &Plan, luts: &mut LutCache, stop:
         if plan.own_emission {
             read_emission(&mut v, &mut emission);
         }
+        // belongs to the camera and not to the way of measuring
+        read_cal(&mut v, &mut emission);
     }
     // without a note: a recording ends when its file was last written
     let began = began.or_else(|| file_time(path).map(|t| t - chrono::Duration::milliseconds(r.duration_ms.round() as i64)));
@@ -197,12 +203,11 @@ fn evaluate_file(path: &std::path::Path, plan: &Plan, luts: &mut LutCache, stop:
     let mut spans = vec![Span::EMPTY; tools.len()];
     let mut beyond = vec![false; tools.len()];
     let (mut unreadable, mut temps) = (0, Vec::new());
-    let bytes = 8 + (r.w * r.h * 2) as u64;
     for i in 0..r.frames {
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        read.fetch_add(bytes, Ordering::Relaxed);
+        read.fetch_add(r.bytes_of(i), Ordering::Relaxed);
         let Ok((_, f)) = r.read(i) else {
             unreadable += 1;
             continue;
@@ -228,6 +233,7 @@ fn evaluate_file(path: &std::path::Path, plan: &Plan, luts: &mut LutCache, stop:
             frames: r.frames - unreadable,
             unreadable,
             cut_off: r.cut_off,
+            packed: r.packed(),
             secs: r.duration_ms / 1000.0,
             emissivity: emission.emissivity,
             max,
@@ -418,7 +424,7 @@ impl ThermoApp {
     }
 
     pub(super) fn start_batch(&mut self) {
-        let mut plan = Plan { tools: self.tools.clone(), emission: self.emission, own_emission: self.batch.own_emission };
+        let mut plan = Plan { tools: self.tools.clone(), emission: self.saved_emission(), own_emission: self.batch.own_emission };
         if let Tools::Template(name) = self.batch.from.clone() {
             let Some(mut v) = self.template_values(&name) else {
                 return self.alert(trf!("Die Vorlage „{name}“ ist nicht lesbar", name = name));
@@ -587,9 +593,16 @@ impl ThermoApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{measuring_app, picture};
     use super::*;
+
+    /// Highest temperature of every recording in the folder of the program.
+    pub fn maxima(app: &mut ThermoApp) -> Vec<(PathBuf, f32)> {
+        let d = app.out_dir.clone();
+        start(app, &d);
+        app.batch.rows.iter().map(|r| (r.path.clone(), r.result.as_ref().unwrap().max)).collect()
+    }
 
     fn wait(app: &mut ThermoApp) {
         let t = Instant::now();
@@ -607,7 +620,7 @@ mod tests {
     }
 
     fn record(p: &std::path::Path, frames: &[ThermalFrame]) {
-        let mut w = RawWriter::create(p.to_path_buf(), frames[0].w, frames[0].h).unwrap();
+        let mut w = RawWriter::create(p.to_path_buf(), frames[0].w, frames[0].h, false).unwrap();
         for (i, f) in frames.iter().enumerate() {
             w.push_at(i as f64 * 500.0, f).unwrap();
         }

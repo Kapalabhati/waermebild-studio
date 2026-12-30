@@ -3,17 +3,28 @@
 use super::*;
 
 /// Where the known temperature belongs to.
-struct Place {
+pub(super) struct Place {
     tool: Option<u32>,
-    name: String,
+    pub(super) name: String,
     shown: f32,
     /// apparent temperatures in Kelvin, whose mean belongs to the reading
     apparent: Vec<f32>,
+    /// own emissivity of the tool
+    eps: Option<f32>,
+}
+
+impl Place {
+    /// Reading without the calibration.
+    pub(super) fn before_cal(&self, e: &EmissionSettings) -> f32 {
+        let e = EmissionSettings { emissivity: self.eps.unwrap_or(e.emissivity), ..*e };
+        let sum: f64 = self.apparent.iter().map(|k| e.before_cal_c(*k) as f64).sum();
+        (sum / self.apparent.len().max(1) as f64) as f32
+    }
 }
 
 impl ThermoApp {
     /// The selected tool, otherwise the centre of the picture.
-    fn known_place(&self) -> Option<Place> {
+    pub(super) fn known_place(&self) -> Option<Place> {
         let f = self.frame.as_ref()?;
         let kelvin: Vec<f32> = f.raw.iter().map(|r| *r as f32 / 64.0).collect();
         match self.tools.iter().find(|t| Some(t.id) == self.selected_tool && !t.is_diff()) {
@@ -23,11 +34,11 @@ impl ThermoApp {
                 // a mean value consists of all pixels; the other values belong to one place
                 let mean = !t.shape.single() && t.metrics[1] && !t.metrics[0];
                 let apparent = if mean { region_values(&t.shape, &kelvin, f.w, f.h) } else { vec![v] };
-                Some(Place { tool: Some(t.id), name: t.name.clone(), shown: tool_value(t), apparent })
+                Some(Place { tool: Some(t.id), name: t.name.clone(), shown: tool_value(t), apparent, eps: t.emissivity })
             }
             None => {
                 let v = spot_value(&kelvin, f.w, f.h, f.w / 2, f.h / 2);
-                Some(Place { tool: None, name: tr("Bildmitte").into(), shown: self.stats.center, apparent: vec![v] })
+                Some(Place { tool: None, name: tr("Bildmitte").into(), shown: self.stats.center, apparent: vec![v], eps: None })
             }
         }
     }
@@ -43,7 +54,7 @@ impl ThermoApp {
         let mut aim = true_c;
         for _ in 0..if p.apparent.len() > 1 { 4 } else { 0 } {
             let s = EmissionSettings { emissivity: r.eps, ..self.emission };
-            aim += true_c - mean(&mut p.apparent.iter().map(|k| s.correct_kelvin(*k) - 273.15 + s.offset_c));
+            aim += true_c - mean(&mut p.apparent.iter().map(|k| s.object_c(*k)));
             r = self.emission.solve_emissivity(app, aim)?;
         }
         Ok(r)

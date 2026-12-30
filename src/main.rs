@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod calib;
 mod can;
 mod camera;
 mod chart;
@@ -8,6 +9,7 @@ mod lang;
 #[cfg(test)]
 mod lang_tests;
 mod overlay;
+mod pack;
 mod record;
 mod recovery;
 mod settings;

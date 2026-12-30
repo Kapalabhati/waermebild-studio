@@ -48,6 +48,10 @@ impl ThermoApp {
             l.put("beginn", t.to_rfc3339());
         }
         self.measurement_lines(&mut l);
+        // only for recordings: a template says how to measure, not with which camera
+        if began.is_some() {
+            put_cal(&mut l, &self.emission.cal);
+        }
         l.text()
     }
 
@@ -68,10 +72,16 @@ impl ThermoApp {
         }
     }
 
-    /// Start time from the file beside a recording, and an offer to use its values.
+    /// Start time from the file beside a recording, an offer to use its values, and the
+    /// calibration it was made with.
     /// Recordings without such a file work as before.
-    pub(super) fn read_sidecar(&self, raw: &std::path::Path) -> (Option<chrono::DateTime<chrono::Local>>, Option<Offer>) {
-        let Some(values) = read_values(&sidecar(raw)) else { return (None, None) };
+    pub(super) fn read_sidecar(&mut self, raw: &std::path::Path) -> (Option<chrono::DateTime<chrono::Local>>, Option<Offer>, Option<crate::calib::Calibration>) {
+        let Some(mut values) = read_values(&sidecar(raw)) else { return (None, None, None) };
+        let mut e = self.emission;
+        read_cal(&mut values, &mut e);
+        if values.bad.pop_if(|b| b == "abgleich").is_some() {
+            self.alert(tr("Der Abgleich dieser Aufnahme ist nicht lesbar. Sie wird ohne Abgleich gezeigt."));
+        }
         let began = began(&values);
         // the same file written now, line by line without the start time
         let mut old = Lines::new();
@@ -83,7 +93,7 @@ impl ThermoApp {
             old.put("werkzeug", t);
         }
         let differs = old.text() != self.measurement_file(None);
-        (began, differs.then_some(Offer { values, tools: tools.len() }))
+        (began, differs.then_some(Offer { values, tools: tools.len() }), Some(e.cal))
     }
 
     /// Applies emission values and tools and names what could not be used.

@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 
 mod alarm;
 mod batch;
+mod calib;
 mod compare;
 mod edit;
 mod event;
@@ -41,6 +42,7 @@ mod zoom;
 
 use alarm::Alarms;
 use batch::Batch;
+use calib::{put_cal, read_cal, CalForm};
 use compare::Compare;
 use edit::Undo;
 use event::EventRec;
@@ -678,6 +680,7 @@ pub struct ThermoApp {
     unit: TempUnit,
 
     emission: EmissionSettings,
+    cal: CalForm,
     /// Material last picked in the list; several share the same ε.
     material: Option<String>,
     lut: TempLut,
@@ -739,6 +742,8 @@ pub struct ThermoApp {
     csv_german: bool,
     photo_scale: u32,
     photo_raw: bool,
+    /// new raw files are packed
+    raw_pack: bool,
     photo_csv: bool,
     photo_marks: bool,
     cap_labels: bool,
@@ -901,6 +906,7 @@ impl ThermoApp {
             luts: LutCache::default(),
             known_c: 60.0,
             emission,
+            cal: CalForm::default(),
             material: None,
             tools: Vec::new(),
             next_tool_id: 1,
@@ -951,6 +957,7 @@ impl ThermoApp {
             csv_german: true,
             photo_scale: 4,
             photo_raw: true,
+            raw_pack: false,
             photo_csv: false,
             photo_marks: true,
             cap_labels: true,
@@ -1250,6 +1257,7 @@ impl ThermoApp {
         l.put("video_messwerte", yes_no(self.video_with_csv));
         l.put("protokoll_alle", self.log_every);
         l.put("rohdaten_alle", self.raw_every);
+        l.put("rohdaten_packen", yes_no(self.raw_pack));
         l.put("stream_port", self.stream_port);
         l.put("stream_netzwerk", yes_no(self.stream_network));
         l.put("stream_bilder", self.stream_fps);
@@ -1261,6 +1269,7 @@ impl ThermoApp {
         l.put("can_zyklus", self.can_cycle_ms);
         self.material_lines(&mut l);
         self.measurement_lines(&mut l);
+        put_cal(&mut l, &self.camera_cal());
         l.text()
     }
 
@@ -1344,6 +1353,7 @@ impl ThermoApp {
         v.flag("video_messwerte", &mut self.video_with_csv);
         v.num("protokoll_alle", &mut self.log_every, 0.0, 3600.0);
         v.num("rohdaten_alle", &mut self.raw_every, 0.0, 3600.0);
+        v.flag("rohdaten_packen", &mut self.raw_pack);
         v.num("stream_port", &mut self.stream_port, 1024, 65535);
         v.flag("stream_netzwerk", &mut self.stream_network);
         v.one_of("stream_bilder", &mut self.stream_fps, &[2.0, 5.0, 10.0, 15.0, 25.0]);
@@ -1357,6 +1367,8 @@ impl ThermoApp {
         v.num("can_zyklus", &mut self.can_cycle_ms, 10, 10_000);
         self.apply_materials(v);
         self.apply_measurement(v);
+        read_cal(v, &mut self.emission);
+        self.reset_camera_cal(self.emission.cal);
         std::mem::take(&mut v.bad)
     }
 
@@ -1660,6 +1672,7 @@ impl ThermoApp {
         self.expect_open = false;
         self.outage = None;
         self.offer = None;
+        self.camera_cal_back();
         self.chart_zoom = None;
         self.view.reset();
     }
@@ -1754,7 +1767,13 @@ impl ThermoApp {
             };
             let store = if raws.len() == 1 {
                 RawReader::open(&raws[0]).map(|r| {
-                    let note = r.cut_off.then(|| tr("Die Aufnahme wurde unterbrochen: Das letzte, halbe Bild wird weggelassen").to_string());
+                    let note = r.cut_off.then(|| {
+                        if r.packed() {
+                            trf!("Die Aufnahme ist unvollständig oder beschädigt: Lesbar sind die ersten {frames}", frames = lang::pictures(r.frames))
+                        } else {
+                            tr("Die Aufnahme wurde unterbrochen: Das letzte, halbe Bild wird weggelassen").to_string()
+                        }
+                    });
                     (FrameStore::File(r), note.into_iter().collect())
                 })
             } else {
@@ -1762,6 +1781,10 @@ impl ThermoApp {
             };
             match store {
                 Ok((store, notes)) => {
+                    // of a packed recording more than half a picture can be missing
+                    if matches!(&store, FrameStore::File(r) if r.packed()) {
+                        self.notice = notes.first().cloned().or(self.notice.take());
+                    }
                     for n in notes.iter().take(20) {
                         self.log(format!("⚠ {n}"));
                     }
@@ -1772,9 +1795,9 @@ impl ThermoApp {
                     let mut sorted = raws.clone();
                     sorted.sort();
                     let back = if raws.len() == 1 { store.duration_ms() } else { 0.0 };
-                    let (began, offer) = self.read_sidecar(&sorted[0]);
+                    let (began, offer, cal) = self.read_sidecar(&sorted[0]);
                     self.file_origin = began.or_else(|| file_time(&sorted[0]).map(|t| t - chrono::Duration::milliseconds(back.round() as i64)));
-                    self.start_file_source(store, label);
+                    self.start_file_source(store, label, cal);
                     if let [one] = &raws[..] {
                         self.mark_noted_alarms(one);
                     }
@@ -1816,14 +1839,15 @@ impl ThermoApp {
         let label = if names.len() == 1 { Opened::File(names[0].clone()) } else { Opened::Tables(names.len()) };
         // show the table with the settings it was saved with; from here on they can be changed
         self.settle_sidecar();
-        self.emission = imp.settings;
+        self.emission = EmissionSettings { cal: self.emission.cal, ..imp.settings };
         self.file_origin = paths.first().and_then(|p| file_time(p));
-        self.start_file_source(FrameStore::Memory { frames, names }, label);
+        self.start_file_source(FrameStore::Memory { frames, names }, label, Some(imp.settings.cal));
     }
 
-    fn start_file_source(&mut self, mut store: FrameStore, name: Opened) {
+    fn start_file_source(&mut self, mut store: FrameStore, name: Opened, cal: Option<crate::calib::Calibration>) {
         self.settle_sidecar();
         self.stop_source();
+        self.file_cal(cal);
         if self.file_since.is_none() {
             self.file_since = Some(Instant::now());
             if self.video.is_some() || self.raw_rec.is_some() || self.logger.is_some() || self.interval.active {
@@ -1831,7 +1855,10 @@ impl ThermoApp {
             }
         }
         self.log(trf!("Geöffnet: {name} ({frames})", name = name, frames = lang::pictures(store.frames())));
-        if let Ok((_, f)) = store.read(0) {
+        // usually the first; damage at the beginning must not hide the rest
+        let first = (0..store.frames().min(1000)).find_map(|i| Some((i, store.read(i).ok()?.1)));
+        let index = first.as_ref().map_or(0, |f| f.0);
+        if let Some((_, f)) = first {
             self.set_frozen(false);
             self.incoming_from_file(f);
         }
@@ -1839,14 +1866,17 @@ impl ThermoApp {
         self.history.clear();
         self.curve_for = None;
         let multi = store.frames() > 1;
-        self.source = Source::Playback(Playback { store, index: 0, playing: false, speed: 1.0, pos_ms: 0.0, shown_ms: 0.0, name });
+        self.source = Source::Playback(Playback { store, index, playing: false, speed: 1.0, pos_ms: 0.0, shown_ms: 0.0, name });
         if multi {
             self.chart_window = 0.0;
-            self.compute_curve();
+            if let Some((n, e)) = self.compute_curve() {
+                self.alert(trf!("Nicht lesbar in dieser Aufnahme: {frames}. Das erste: {e}", frames = lang::pictures(n), e = e));
+            }
         }
         // values and colours at once: until the next refresh something may ask for the picture,
         // which can have another size. From far away the automatic range starts right at it.
         (self.cur_lo, self.cur_hi) = (-1e6, 1e6);
+        self.use_settings(); // the file can have another calibration
         self.evaluate(true);
     }
 
@@ -1858,12 +1888,20 @@ impl ThermoApp {
     /// Shows picture `i` of the opened file.
     fn seek_playback(&mut self, i: usize) {
         let mut nf = None;
+        let mut failed = None;
         if let Source::Playback(pb) = &mut self.source {
-            if let Ok((t, f)) = pb.store.read(i) {
-                pb.index = i;
-                (pb.pos_ms, pb.shown_ms) = (t, t);
-                nf = Some(f);
+            // also a damaged one: from there the next can be reached
+            pb.index = i;
+            match pb.store.read(i) {
+                Ok((t, f)) => {
+                    (pb.pos_ms, pb.shown_ms) = (t, t);
+                    nf = Some(f);
+                }
+                Err(e) => failed = Some(e),
             }
+        }
+        if let Some(e) = failed.filter(|e| self.notice.as_ref() != Some(e)) {
+            self.alert(e);
         }
         if let Some(f) = nf {
             let was = self.frozen;
@@ -1875,8 +1913,10 @@ impl ThermoApp {
 
     /// Temperature curve over the whole opened recording or series: Max, Min, Mittel,
     /// Mitte and all measuring tools, evaluated with the current emission settings.
-    fn compute_curve(&mut self) {
-        let Source::Playback(pb) = &mut self.source else { return };
+    /// Returns how many of the pictures looked at are unreadable, and why the first is.
+    fn compute_curve(&mut self) -> Option<(usize, String)> {
+        let Source::Playback(pb) = &mut self.source else { return None };
+        let mut unreadable: Option<(usize, String)> = None;
         let n = pb.store.frames();
         let step = (n / 5000).max(1);
         let lut = TempLut::build(&self.emission);
@@ -1892,7 +1932,11 @@ impl ThermoApp {
         let mut temps = Vec::new();
         let mut i = 0;
         while i < n {
-            if let Ok((t_ms, f)) = pb.store.read(i) {
+            let read = pb.store.read(i);
+            if let Err(e) = &read {
+                unreadable.get_or_insert_with(|| (0, e.clone())).0 += 1;
+            }
+            if let Ok((t_ms, f)) = read {
                 temps.clear();
                 temps.extend(f.raw.iter().map(|r| lut.c(*r)));
                 let st = frame_stats(&temps, f.w, f.h);
@@ -1915,6 +1959,7 @@ impl ThermoApp {
         self.chart_now = hist.times.last().copied().unwrap_or(0.0);
         self.history = hist;
         self.curve_for = Some(self.curve_key());
+        unreadable
     }
 
     /// What the computed curve depends on; when it changes, the curve is recalculated.
@@ -2984,7 +3029,7 @@ impl ThermoApp {
                 self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
                 self.range_mode = RangeMode::Manual;
             }
-            "emission_zuruecksetzen" => self.emission = EmissionSettings::default(),
+            "emission_zuruecksetzen" => self.emission = EmissionSettings { cal: self.emission.cal, ..Default::default() },
             "standbild" => self.set_frozen(!self.frozen),
             "neu" => {
                 let (Some(x0), Some(y0)) = (c.num("x0"), c.num("y0")) else { return };
@@ -3135,7 +3180,7 @@ impl ThermoApp {
         save_png(&img, &png)?;
         if self.photo_raw {
             let raw = dir.join(format!("{base}.tcraw"));
-            save_raw_single(&f, raw.clone())?;
+            save_raw_single(&f, raw.clone(), self.raw_pack)?;
             // a series needs them only once
             if !(self.interval.active && self.interval.folder == dir && self.interval.count > 1) {
                 self.write_sidecar(&raw, self.picture_time());
@@ -3182,9 +3227,10 @@ impl ThermoApp {
     }
 
     /// Bytes per second of a raw recording: about 98 KB per picture at 25 pictures per second,
-    /// fewer with a time lapse.
+    /// fewer with a time lapse. How well packing works shows only once a recording is running.
     fn raw_rate(&self) -> f64 {
-        98_312.0 / f64::max(self.raw_every as f64, 1.0 / 25.0)
+        let packed = self.raw_rec.as_ref().filter(|r| r.packed() && r.frames > 0).map(|r| r.bytes() as f64 / r.frames as f64);
+        packed.unwrap_or(98_312.0) / f64::max(self.raw_every as f64, 1.0 / 25.0)
     }
 
     fn toggle_raw(&mut self) {
@@ -3198,7 +3244,7 @@ impl ThermoApp {
         };
         let (w, h) = self.frame_size();
         let path = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohdaten"), &[".tcraw", ".tcraw.txt"])));
-        match RawWriter::create(path.clone(), w, h) {
+        match RawWriter::create(path.clone(), w, h, self.raw_pack) {
             Ok(r) => {
                 self.raw_rec = Some(r.every(self.raw_every));
                 self.raw_settled = false;
@@ -4474,8 +4520,10 @@ impl ThermoApp {
         ui.label(RichText::new(trf!("Taupunkt der Luft: {dew}", dew = self.dew_text())).small().color(colors().muted));
         ui.add_space(6.0);
         if ui.button(tr("Zurücksetzen (ε 0,95 · 22 °C · 1 m)")).clicked() {
-            self.emission = EmissionSettings::default();
+            // the calibration is not a guess about the object, it has its own button
+            self.emission = EmissionSettings { cal: self.emission.cal, ..Default::default() };
         }
+        self.cal_ui(ui);
         section(ui, tr("So wird gerechnet"));
         ui.label(
             RichText::new(
@@ -4659,6 +4707,8 @@ impl ThermoApp {
             });
         });
         let rt = if let Some(r) = &self.raw_rec { trf!("⏹ Stoppen ({frames}, {size})", frames = lang::pictures(r.frames), size = fmt_bytes(r.bytes())) } else { tr("💾 Rohdaten aufzeichnen").into() };
+        ui.checkbox(&mut self.raw_pack, tr("Rohdaten verlustfrei verkleinern"))
+            .on_hover_text(tr("Gilt für alle neuen Rohdaten, auch bei Fotos und Alarmen. Jeder Messwert bleibt genau erhalten. Programmversionen bis 0.10.1 können solche Dateien nicht öffnen."));
         if ui.add(big_button(&rt, self.raw_rec.is_some())).clicked() {
             self.toggle_raw();
         }
@@ -4934,7 +4984,7 @@ impl ThermoApp {
     /// Asks with which settings a CSV temperature table was calculated, so it can be
     /// turned back into raw values and evaluated again with other settings.
     fn csv_import_window(&mut self, ctx: &egui::Context) {
-        let unit = self.unit;
+        let (unit, with) = (self.unit, self.emission.cal);
         let Some(imp) = &mut self.csv_import else { return };
         let mut go = false;
         let mut cancel = false;
@@ -4973,6 +5023,12 @@ impl ThermoApp {
                     ui.add(diff_dv(&mut e.offset_c, unit).range(-20.0..=20.0));
                     ui.end_row();
                 });
+                if !with.is_empty() {
+                    let mut on = !e.cal.is_empty();
+                    if ui.checkbox(&mut on, trf!("Mit dem Abgleich gespeichert ({points})", points = lang::points(with.points().len()))).changed() {
+                        e.cal = if on { with } else { Default::default() };
+                    }
+                }
                 ui.label(RichText::new(tr("Vorbelegt sind die aktuellen Einstellungen. Wissen Sie es nicht genau, lassen Sie sie so – angezeigt werden dann genau die Werte aus der Tabelle.")).small().color(colors().muted));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -5152,7 +5208,7 @@ impl ThermoApp {
             if ui.button(tr("Rohbild speichern (.tcraw)")).clicked() {
                 if let (Ok(dir), Some(f)) = (self.ensure_out_dir(), self.frame.clone()) {
                     let p = dir.join(format!("{}.tcraw", free_base(&dir, &timestamp_name("rohbild"), &[".tcraw", ".tcraw.txt"])));
-                    let r = save_raw_single(&f, p.clone());
+                    let r = save_raw_single(&f, p.clone(), self.raw_pack);
                     if r.is_ok() {
                         self.write_sidecar(&p, self.picture_time());
                     }
@@ -6529,7 +6585,7 @@ mod tests {
         let mut old = picture();
         old.raw.iter_mut().for_each(|r| *r += 64 * 200);
         let file = dir.join("alt.tcraw");
-        save_raw_single(&old, file.clone()).unwrap();
+        save_raw_single(&old, file.clone(), false).unwrap();
         (app.log_every, app.interval.every_s) = (0.0, 0.5);
         app.toggle_logger();
         app.toggle_video();
@@ -6586,7 +6642,7 @@ mod tests {
         let (mut app, dir) = measuring_app("wiedergabezeit");
         let ctx = app.egui_ctx.clone();
         let file = dir.join("reihe.tcraw");
-        let mut w = RawWriter::create(file.clone(), 256, 192).unwrap();
+        let mut w = RawWriter::create(file.clone(), 256, 192, false).unwrap();
         for i in 0..5 {
             w.push_at(i as f64 * 60_000.0, &picture()).unwrap();
         }
@@ -6704,7 +6760,7 @@ mod tests {
         let (mut app, _cmds, dir) = test_app("oeffnen");
         let ctx = app.egui_ctx.clone();
         let p = dir.join("a.tcraw");
-        let mut w = RawWriter::create(p.clone(), 64, 48).unwrap();
+        let mut w = RawWriter::create(p.clone(), 64, 48, false).unwrap();
         for i in 0..4 {
             w.push(&ThermalFrame { w: 64, h: 48, raw: vec![19000 + i; 64 * 48] }).unwrap();
         }
@@ -6822,7 +6878,7 @@ mod tests {
     fn opening_a_larger_picture_is_consistent_at_once() {
         let (mut app, dir) = measuring_app("groesseres_bild");
         let p = dir.join("gross.tcraw");
-        crate::record::save_raw_single(&ThermalFrame { w: 320, h: 240, raw: vec![19500; 320 * 240] }, p.clone()).unwrap();
+        crate::record::save_raw_single(&ThermalFrame { w: 320, h: 240, raw: vec![19500; 320 * 240] }, p.clone(), false).unwrap();
         app.open_reference(&p);
         app.open_paths(vec![p]);
         assert!(app.render_capture(1, false).width() >= 320);

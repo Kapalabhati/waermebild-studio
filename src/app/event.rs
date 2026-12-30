@@ -165,7 +165,7 @@ impl ThermoApp {
             let first = self.event.kept.front()?.clone();
             let made = self.recording_dir().and_then(|dir| {
                 let base = free_base(&dir, &timestamp_name("alarm"), &[".tcraw", ".tcraw.txt", ".png"]);
-                RawWriter::create(dir.join(format!("{base}.tcraw")), first.1.w, first.1.h)
+                RawWriter::create(dir.join(format!("{base}.tcraw")), first.1.w, first.1.h, self.raw_pack)
             });
             let out = match made {
                 Ok(out) => out,

@@ -2,7 +2,7 @@
 
 Stand: Dezember 2026, Version 0.10.1. Was als Nächstes geplant ist, steht im [Ablaufplan](ABLAUFPLAN.md).
 
-**86 Funktionen: 82 vorhanden, 4 teilweise, 0 offen.**
+**88 Funktionen: 84 vorhanden, 4 teilweise, 0 offen.**
 
 Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](docs/HANDBUCH.md).
 
@@ -35,6 +35,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Emissionsgrad mit Materialliste | Vorhanden | 25 Einträge |
 | Eigene Materialien anlegen | Vorhanden | Reiter „Emission“ |
 | Reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset | Vorhanden | Luftweg als Näherung für 8–14 µm |
+| Abgleich mit mehreren Messpunkten | Vorhanden | nach Version 0.10.1 dazugekommen; `calib.rs`, bis 12 Paare aus angezeigter und wahrer Temperatur, ab Werk keine; Aufnahmen behalten ihren Abgleich; mit echter Kamera noch nicht geprüft |
 | Emissionsgrad je Messwerkzeug | Vorhanden | „eigenes ε“ in der Werkzeugkarte |
 | Emissionsgrad aus bekannter Temperatur berechnen | Vorhanden | ab Version 0.9.0; `known.rs`, Reiter „Emission“; meldet zu kleinen Unterschied und unmögliche Angaben; mit echter Kamera noch nicht geprüft |
 | Tests der Berechnung | Vorhanden | unabhängig gerechnetes Strahlungsmodell; Vergleichswerte aus 0.6.0; Anzeige, Verlauf, CSV, Webseite, Bericht und CAN zeigen dieselbe Zahl |
@@ -86,6 +87,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Jedes Bild im Video und in seiner Messwert-CSV | Vorhanden | neu in Version 0.10.0; `video.rs`, gezeichnet wird neben dem Fenster in eigenen Fäden; ausgelassene Bilder werden gemeldet |
 | Rohdaten-Aufzeichnung | Vorhanden | `.tcraw` |
 | Zeitraffer für Rohdaten | Vorhanden | ab Version 0.9.0; ein Bild alle 0 bis 3600 s, ab Werk jedes Bild |
+| Rohdaten verlustfrei verkleinern | Vorhanden | nach Version 0.10.1 dazugekommen; `pack.rs`, ab Werk aus; mit künstlichem Rauschen von 0,04 bis 0,5 K 53 bis 72 % kleiner, mit echten Aufnahmen noch nicht gemessen |
 | Emissionswerte und Messwerkzeuge in der Aufnahme speichern | Vorhanden | Begleitdatei `.tcraw.txt`; ältere Aufnahmen bleiben lesbar |
 
 ## Datensicherheit
@@ -139,8 +141,6 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 
 ## Ideen für später
 
-Noch nicht geplant, nur gesammelt. Die ausführliche Liste mit 3 Ideen steht in [docs/IDEEN.md](docs/IDEEN.md):
+Noch nicht geplant, nur gesammelt. Die ausführliche Liste steht in [docs/IDEEN.md](docs/IDEEN.md):
 
-- Abgleich mit mehreren Messpunkten (I-14)
 - Messwerte an eine Hausautomation senden (I-13)
-- Rohdaten verlustfrei verkleinern (I-19)

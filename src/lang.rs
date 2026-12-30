@@ -242,6 +242,10 @@ pub fn tools(n: impl Display) -> String {
     counted(n, txt("{n} Messwerkzeug"), txt("{n} Messwerkzeuge"))
 }
 
+pub fn points(n: impl Display) -> String {
+    counted(n, txt("{n} Messpunkt"), txt("{n} Messpunkte"))
+}
+
 /// Ending of the number in „jedes 3. Bild“.
 pub fn nth_picture(n: usize) -> String {
     let nth = match (lang(), n % 10, n % 100) {

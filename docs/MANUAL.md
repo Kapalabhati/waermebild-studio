@@ -232,7 +232,8 @@ for 8–14 µm; it does not cover fog, smoke and steam.
 ### 4.5 Correction (offset)
 
 A fixed amount from −20 to +20 K added to all values. Only use it if a reference measurement with the right emissivity shows a
-constant deviation. It cannot fix a wrong emissivity, because that error changes with the temperature.
+constant deviation. If the deviation changes with the temperature, use the
+[calibration with several points](#49-calibration-with-several-points). It cannot fix a wrong emissivity, because that error changes with the temperature.
 
 ### 4.6 Determining the emissivity yourself
 
@@ -277,6 +278,46 @@ follow the value of the whole image.
 
 **Differences are more reliable than single values.** Two identical components with the same surface can be compared well, even
 if the emissivity is not exactly right.
+
+### 4.9 Calibration with several points
+
+*Added after version 0.10.1.* If the display is off by different amounts at different temperatures, a list of pairs corrects this:
+displayed and true temperature. Without points, everything stays as it was.
+
+![Calibration with three points in the Emissivity tab](images/abgleich.jpg)
+
+1. First set emissivity, reflected temperature and air correctly. A wrong emissivity does not belong in the calibration, because
+   its points apply to all surfaces.
+2. Bring a matte surface to a temperature, wait until it no longer changes, and measure it with the contact thermometer.
+3. **Emissivity → Calibration with several points:** the button **⌖ …: insert …** enters the value of the clicked measurement
+   tool, otherwise of the image center, under **Displayed**. Enter the temperature of the thermometer as **True**, then **Add point**.
+4. Repeat at other temperatures, ideally at the lower and upper end of the range you need. 12 points are possible.
+
+**How it is calculated:** raw value → emissivity and air → offset → calibration. An existing offset therefore works as before, and
+**Displayed** means the value with offset but without calibration.
+
+| Where | What applies |
+|---|---|
+| at a point | exactly the true temperature |
+| between two points | the deviation changes evenly from one to the other |
+| below the lowest, above the highest point | the deviation of that point, unchanged. Far outside this is only an assumption |
+| only one point | the same deviation everywhere, like an offset |
+
+**Refused** are points that contradict each other: displayed values less than 1 K apart, a true temperature that stays the same or
+falls although more is displayed, and pairs between which the true temperature would rise more than five times as fast or as slowly
+as the one displayed. To change a point, delete the old one with 🗑; Ctrl+Z brings it back.
+
+The calibration applies to everything: image, measurement tools (also with their own ε), alarms, chart, log, photos, videos,
+report, web page and CAN. Raw data still contains the unchanged values of the camera.
+
+**Recordings keep their calibration.** It is stored in the companion file and applies as soon as the recording is opened, without
+asking; older recordings are shown without calibration. Points changed meanwhile apply only to the open recording, unless you
+press **Use for the live image too**. With the live image, the camera's calibration comes back. If the companion file is missing,
+the current one applies. A series uses the calibration of its first file. Measurement templates contain none, and
+**Reset (ε 0.95 · 22 °C · 1 m)** leaves it in place. Program versions up to 0.10.1 do not know it and show the values without it.
+
+*Only tested with the demo scene, not yet with a real camera and a reference thermometer. The calibration belongs to one camera:
+if you change the camera, delete it or record it again.*
 
 ---
 
@@ -541,12 +582,30 @@ Videos and photos without raw data are only pictures. Emissivity and measurement
 | **Interval** | every 10 s, count 0 | 0 means unlimited |
 | **Video: size** | 3× | with measurements as CSV |
 | **Raw data: time lapse** | 0 s | 0 records every frame, see below |
+| **Compress raw data losslessly** | off | *added after version 0.10.1*, see below |
 | **Log: entry every** | 1 s | for measurements over days, 10 s or more |
 
 **Time lapse for raw data** (*new in version 0.9.0*): **one frame every … s** records a frame only at this interval, the first
 one at once. Everything is in a single file, each frame with its time. With 10 s a day needs about 850 MB, with 60 s about
 140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
 can only be changed before recording. The speeds 60× and 600× help with playback.
+
+**Compress raw data losslessly** (*added after version 0.10.1*): new raw data needs less space, including that of photos, interval
+series and alarms. Every value is kept to the bit. How much it saves depends on the noise of the camera, because noise cannot be
+compressed:
+
+| Noise (demo scene, artificial, 1 σ) | Saving |
+|---|---|
+| 0.04 K | 72% |
+| 0.1 K | 66% |
+| 0.2 K | 60% |
+| 0.5 K | 53% |
+| 1 K | 47% |
+
+*This has not been measured with recordings of real cameras yet.* The files are still called `.tcraw` and are opened like any
+other. **Program versions up to 0.10.1 cannot read them,** which is why the setting is off by default. Before recording, the
+number of hours that fit is calculated without the saving. Every frame has a checksum: a damaged one is reported and left out,
+the others stay readable. If the end of the file is missing, it is readable up to that point.
 
 **Video: every frame** (*new in version 0.10.0*): The video contains every frame of the camera, even while the window is busy,
 and the file with the measurements has one row for each frame. Time of day and speed follow the time the frame was taken, not
@@ -561,14 +620,15 @@ the time it was drawn.
 
 ### 9.3 Companion file
 
-Next to every raw data file there is `….tcraw.txt` with start time, emissivity values and measurement tools. Keep both files
-together. If it is missing, the recording opens with the current settings.
+Next to every raw data file there is `….tcraw.txt` with start time, emissivity values, measurement tools and the
+[calibration](#49-calibration-with-several-points). Keep both files together. If it is missing, the recording opens with the current settings.
 
 ### 9.4 So that nothing gets lost
 
 - **Saved continuously:** raw data and CSV files reach the drive about every second, videos about every two seconds. After a
   crash, only the last moment is missing at most.
-- **After a crash**, the next start completes interrupted videos so that they can be played, and names the files.
+- **After a crash**, the next start completes interrupted videos and compressed raw data so that they open normally, and names
+  the files.
 - **Little space:** below 2 GB the program warns you. Below 200 MB it closes all recordings and starts no new ones; single
   photos remain possible.
 - **Write errors** end the affected recording with a message in the red bar. An interval series only ends when three photos in
@@ -637,7 +697,8 @@ displayed image.
    tool.
 4. **fixed ±** keeps the colors the same, **Save (image and table)** stores the result.
 
-Both images are calculated with the current emissivity values and must be rotated the same way. Camera and object must not move
+Both images are calculated with the current emissivity values, each with its own
+[calibration](#49-calibration-with-several-points), and must be rotated the same way. Camera and object must not move
 in between.
 
 ### 10.4 Report
@@ -674,7 +735,8 @@ measurement tools and shows one row per recording.
 
 1. Choose the **Folder**; the default is the save location. **with subfolders** also takes interval series, every photo becomes a row.
 2. **Measurement tools**: the current ones or a [measurement template](#63-measurement-templates), each with its emissivity
-   values. **Use the emission values of each recording** takes the values from the companion files instead, where there are any.
+   values. **Use the emission values of each recording** takes the values from the companion files instead, where there are any. The
+   [calibration](#49-calibration-with-several-points) always comes from the companion file.
 3. **Evaluate**. Every frame is read; one hour of raw data usually takes less than a minute. You can close the window and go on
    working. **Cancel** keeps what is finished.
 4. **Save as CSV** writes `auswertung_….csv` to the save location, in the unit selected.
@@ -763,7 +825,8 @@ Without a camera, or if it delivers no picture for 5 seconds, all values are `0x
 
 ### Long measurement overnight
 
-1. Check the free space in the **Capture** tab. Raw data needs almost 9 GB per hour.
+1. Check the free space in the **Capture** tab. Raw data needs almost 9 GB per hour, considerably less with **Compress raw
+   data losslessly**.
 2. Usually raw data with a **time lapse** of 60 s (*new in version 0.9.0*) or **Interval photos** every
    60 s with raw data, plus the **Log** every 10 s are enough.
 3. Turn off sleep mode in Windows.
@@ -921,7 +984,13 @@ The file names are German in both languages.
 **`.tcraw`** – header: `TCRAW001`, width and height (u32 each, little-endian), 8 bytes reserved. Then for each frame the time in ms
 (f64) and the raw values (u16, kelvin × 64).
 
-**`.tcraw.txt`** – readable text: start time, emissivity values and measurement tools, for alarm recordings also the alarms.
+**`.tcraw`, compressed** (*added after version 0.10.1*) – header as above, but `TCRAW002`. Then for each frame: length of the data
+(u32), kind (u8: 0 = raw values as above, 1 = packed), `WBF`, time in ms (f64), CRC-32 over these 16 bytes and the data (u32), the
+data. The directory is at the end: for each frame its position in the file (u64) and time (f64), then the start of the directory
+(u64), the count (u32), CRC-32 (u32), `WBSINDEX`. Every frame is packed on its own; the method is in `src/pack.rs`.
+
+**`.tcraw.txt`** – readable text: start time, emissivity values, measurement tools and calibration (`abgleich = displayed>true …`
+in °C), for alarm recordings also the alarms.
 
 **Temperature table `.csv`** – one row per image row, values in °C after all corrections.
 
@@ -936,6 +1005,7 @@ adds “Verdichtet auf [s]” (condensed to) if older values are condensed, and 
 
 | Term | Meaning |
 |---|---|
+| **Calibration** | compensation of the camera's deviation at several temperatures |
 | **DBC** | file that explains the CAN messages to a measurement system |
 | **Dew point** | temperature at which water condenses from the air |
 | **Emissivity ε** | how well a surface radiates heat, 0 to 1 |

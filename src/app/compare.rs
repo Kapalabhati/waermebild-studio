@@ -1,6 +1,7 @@
 //! Difference between the picture shown and a reference: another recording or a remembered picture.
 
 use super::*;
+use crate::calib::Calibration;
 
 /// What is compared with.
 #[derive(Clone)]
@@ -21,6 +22,10 @@ impl std::fmt::Display for Reference {
 
 pub struct Compare {
     store: FrameStore,
+    /// calibration of the reference; a remembered picture follows the points as long as the same
+    /// calibration (`turn`) is in
+    cal: Calibration,
+    turn: Option<u32>,
     pub name: Reference,
     index: usize,
     pos_ms: f64,
@@ -70,7 +75,8 @@ fn color_of(pal: &[Color32], d: f32, span: f32) -> Color32 {
 }
 
 impl ThermoApp {
-    /// Difference with the current tools and emission values applied to both pictures.
+    /// Difference with the current tools and emission values applied to both pictures, each with
+    /// the calibration it was made with.
     pub(super) fn difference(&mut self) -> Result<Difference, String> {
         let c = self.compare.as_mut().ok_or(tr("kein Vergleichsbild"))?;
         let fa = self.frame.clone().ok_or(tr("noch kein Bild"))?;
@@ -84,8 +90,10 @@ impl ThermoApp {
         if (fa.w, fa.h) != (fb.w, fb.h) {
             return Err(trf!("Die Bilder sind verschieden groß ({w1}×{h1} und {w2}×{h2}) – bitte gleich drehen", w1 = fa.w, h1 = fa.h, w2 = fb.w, h2 = fb.h));
         }
-        let b: Vec<f32> = fb.raw.iter().map(|r| self.lut.c(*r)).collect();
-        let rb = measure_tools(&self.tools, &fb, &self.emission, &b, &mut self.luts);
+        let e = EmissionSettings { cal: if c.turn == Some(self.cal.turn) { self.emission.cal } else { c.cal }, ..self.emission };
+        let lut = self.luts.get(&e);
+        let b: Vec<f32> = fb.raw.iter().map(|r| lut.c(*r)).collect();
+        let rb = measure_tools(&self.tools, &fb, &e, &b, &mut self.luts);
         let tools = self
             .tools
             .iter()
@@ -100,9 +108,9 @@ impl ThermoApp {
         Ok(Difference { w: fa.w, h: fa.h, a, b, d, tools })
     }
 
-    fn set_reference(&mut self, store: FrameStore, name: Reference) {
+    fn set_reference(&mut self, store: FrameStore, name: Reference, cal: Calibration, turn: Option<u32>) {
         let follow = store.frames() > 1;
-        self.compare = Some(Compare { store, name, index: 0, pos_ms: 0.0, follow, fixed: false, span: 5.0, texture: None });
+        self.compare = Some(Compare { store, cal, turn, name, index: 0, pos_ms: 0.0, follow, fixed: false, span: 5.0, texture: None });
         self.show_compare = true;
     }
 
@@ -110,7 +118,7 @@ impl ThermoApp {
         if let Some(f) = self.frame.clone() {
             let name = Reference::Picture(self.picture_time());
             self.log(trf!("Vergleichsbild gemerkt: {name}", name = name));
-            self.set_reference(FrameStore::Memory { frames: vec![(0.0, f)], names: vec![String::new()] }, name);
+            self.set_reference(FrameStore::Memory { frames: vec![(0.0, f)], names: vec![String::new()] }, name, self.emission.cal, Some(self.cal.turn));
         }
     }
 
@@ -118,7 +126,11 @@ impl ThermoApp {
         match RawReader::open(path) {
             Ok(r) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                self.set_reference(FrameStore::File(r), Reference::File(name));
+                let mut e = EmissionSettings { cal: self.camera_cal(), ..Default::default() };
+                if let Some(mut v) = session::read_values(&session::sidecar(path)) {
+                    read_cal(&mut v, &mut e);
+                }
+                self.set_reference(FrameStore::File(r), Reference::File(name), e.cal, None);
             }
             Err(e) => self.alert(trf!("Vergleichsaufnahme nicht lesbar: {e}", e = e)),
         }

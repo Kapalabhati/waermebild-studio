@@ -181,6 +181,10 @@ impl ThermoApp {
                 num(fmt_diff(e.offset_c, u)),
             ]],
         );
+        if !e.cal.is_empty() {
+            let list: Vec<String> = e.cal.points().iter().map(|p| super::calib::point_text(*p, u)).collect();
+            let _ = writeln!(o, "<p class=\"small\">{}</p>", esc(&trf!("Abgleich mit Messpunkten (angezeigt → wahr): {list}", list = list.join("; "))));
+        }
         Ok(())
     }
 

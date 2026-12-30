@@ -10,19 +10,10 @@ Stand: Dezember 2026. Diese Sammlung enthält nur Dinge, die es im Programm noch
 
 | Rang | Idee | Warum |
 |---|---|---|
-| 1 | **I-14** Abgleich mit mehreren Messpunkten | Die Anzeige wird über den ganzen Bereich genauer, nicht nur an einer Stelle. |
-| 2 | **I-13** Messwerte an eine Hausautomation senden | Temperaturen und Alarme lösen anderswo etwas aus, ohne dass jemand zusieht. |
-| 3 | **I-19** Rohdaten verlustfrei verkleinern | Längere Aufnahmen bei gleichem Platz. |
+| 1 | **I-13** Messwerte an eine Hausautomation senden | Temperaturen und Alarme lösen anderswo etwas aus, ohne dass jemand zusieht. |
 
 ## Neue Funktionen
 
 | Nr. | Idee | Nutzen | Umsetzung | Aufwand | Nötig |
 |---|---|---|---|---|---|
 | I-13 | Messwerte an eine Hausautomation senden | Temperaturen und Alarme lösen dort Schaltvorgänge aus. | Neues Modul neben `stream.rs`, das Werte regelmäßig an eine Adresse im eigenen Netz sendet; ab Werk aus. | mittel | Entscheidung über Übertragungsart und Schutz |
-| I-14 | Abgleich mit mehreren Messpunkten | Statt einer festen Korrektur wird die Abweichung über den ganzen Bereich ausgeglichen. | `thermal.rs`: Stützstellen statt nur Offset; Eingabe im Reiter „Emission“, Speicherung in der Begleitdatei. | mittel | Kamera und Vergleichsthermometer |
-
-## Geschwindigkeit und Technik
-
-| Nr. | Idee | Nutzen | Umsetzung | Aufwand | Nötig |
-|---|---|---|---|---|---|
-| I-19 | Rohdaten verlustfrei verkleinern | Längere Aufnahmen bei gleichem Platz. | `record.rs`: Bilder als Unterschied zum vorigen Bild packen; neue Formatkennung, alte Dateien bleiben lesbar. | groß | Messung mit echten Aufnahmen |
