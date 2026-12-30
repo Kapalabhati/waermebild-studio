@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.10.1 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.11.0 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
@@ -283,7 +283,7 @@ vergleichen, auch wenn der Emissionsgrad nicht genau stimmt.
 
 ### 4.9 Abgleich mit mehreren Messpunkten
 
-*Nach Version 0.10.1 dazugekommen.* Weicht die Anzeige bei verschiedenen Temperaturen verschieden stark ab, gleicht das eine
+*Ab Version 0.11.0.* Weicht die Anzeige bei verschiedenen Temperaturen verschieden stark ab, gleicht das eine
 Liste von Paaren aus: angezeigte und wahre Temperatur. Ohne Punkte bleibt alles, wie es war.
 
 ![Abgleich mit drei Punkten im Reiter Emission](images/abgleich.jpg)
@@ -585,7 +585,7 @@ Videos und Fotos ohne Rohdaten sind nur Bilder. Emissionsgrad und Messwerkzeuge 
 | **Intervall** | alle 10 s, Anzahl 0 | 0 heißt unbegrenzt |
 | **Video: Größe** | 3× | mit Messwerten als CSV |
 | **Rohdaten: Zeitraffer** | 0 s | 0 zeichnet jedes Bild auf, siehe unten |
-| **Rohdaten verlustfrei verkleinern** | aus | *nach Version 0.10.1 dazugekommen*, siehe unten |
+| **Rohdaten verlustfrei verkleinern** | aus | *ab Version 0.11.0*, siehe unten |
 | **Protokoll: Eintrag alle** | 1 s | bei Messungen über Tage 10 s oder mehr |
 
 **Zeitraffer für Rohdaten** (*neu in Version 0.9.0*): **Ein Bild alle … s** nimmt nur in diesem Abstand ein Bild auf, das
@@ -593,7 +593,7 @@ erste sofort. Alles liegt in einer einzigen Datei, jedes Bild mit seiner Zeit. M
 etwa 140 MB. Was zwischen zwei Bildern geschieht, fehlt in der Datei; Alarme, Verlauf und Protokoll arbeiten weiter mit jedem
 Bild. Der Abstand lässt sich nur vor der Aufnahme ändern. Beim Abspielen helfen die Geschwindigkeiten 60× und 600×.
 
-**Rohdaten verlustfrei verkleinern** (*nach Version 0.10.1 dazugekommen*): Neue Rohdaten brauchen weniger Platz, auch die von
+**Rohdaten verlustfrei verkleinern** (*ab Version 0.11.0*): Neue Rohdaten brauchen weniger Platz, auch die von
 Fotos, Intervall-Serien und Alarmen. Jeder Wert bleibt auf das Bit genau erhalten. Wie viel es bringt, hängt vom Rauschen der
 Kamera ab, denn Rauschen lässt sich nicht verkleinern:
 
@@ -990,7 +990,7 @@ Was noch kommen könnte, steht in den [Ideen für später](IDEEN.md) und im [Abl
 **`.tcraw`** – Kopf: `TCRAW001`, Breite und Höhe (je u32, little-endian), 8 Byte reserviert. Danach je Bild die Zeit in ms
 (f64) und die Rohwerte (u16, Kelvin × 64).
 
-**`.tcraw`, verkleinert** (*nach Version 0.10.1 dazugekommen*) – Kopf wie oben, aber `TCRAW002`. Danach je Bild: Länge der Daten
+**`.tcraw`, verkleinert** (*ab Version 0.11.0*) – Kopf wie oben, aber `TCRAW002`. Danach je Bild: Länge der Daten
 (u32), Art (u8: 0 = Rohwerte wie oben, 1 = gepackt), `WBF`, Zeit in ms (f64), CRC-32 über diese 16 Byte und die Daten (u32), die
 Daten. Am Ende steht das Verzeichnis: je Bild Stelle in der Datei (u64) und Zeit (f64), dann Beginn des Verzeichnisses (u64),
 Anzahl (u32), CRC-32 (u32), `WBSINDEX`. Jedes Bild ist für sich gepackt, das Verfahren steht in `src/pack.rs`.

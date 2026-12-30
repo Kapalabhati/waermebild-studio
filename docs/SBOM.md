@@ -1,9 +1,9 @@
-# SBOM – Wärmebild-Studio 0.10.1
+# SBOM – Wärmebild-Studio 0.11.0
 
 Software-Stückliste (Software Bill of Materials) aller Rust-Bibliotheken, die in das Programm
 eingebaut werden. Maschinenlesbar als CycloneDX 1.5: `sbom.cdx.json` im Projektordner.
 
-- Stand: 2026-12-29 (aus `Cargo.lock`)
+- Stand: 2026-12-30 (aus `Cargo.lock`)
 - Programmiersprache: Rust (Edition 2021)
 - Bibliotheken gesamt: **448**, davon direkt eingebunden: **12**
 - Plattformabhängige Bibliotheken (z. B. nur macOS oder Linux) sind mitgezählt, auch wenn sie

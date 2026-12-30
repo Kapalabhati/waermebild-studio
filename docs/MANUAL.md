@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.10.1 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.11.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and
@@ -281,7 +281,7 @@ if the emissivity is not exactly right.
 
 ### 4.9 Calibration with several points
 
-*Added after version 0.10.1.* If the display is off by different amounts at different temperatures, a list of pairs corrects this:
+*Since version 0.11.0.* If the display is off by different amounts at different temperatures, a list of pairs corrects this:
 displayed and true temperature. Without points, everything stays as it was.
 
 ![Calibration with three points in the Emissivity tab](images/abgleich.jpg)
@@ -582,7 +582,7 @@ Videos and photos without raw data are only pictures. Emissivity and measurement
 | **Interval** | every 10 s, count 0 | 0 means unlimited |
 | **Video: size** | 3× | with measurements as CSV |
 | **Raw data: time lapse** | 0 s | 0 records every frame, see below |
-| **Compress raw data losslessly** | off | *added after version 0.10.1*, see below |
+| **Compress raw data losslessly** | off | *since version 0.11.0*, see below |
 | **Log: entry every** | 1 s | for measurements over days, 10 s or more |
 
 **Time lapse for raw data** (*new in version 0.9.0*): **one frame every … s** records a frame only at this interval, the first
@@ -590,7 +590,7 @@ one at once. Everything is in a single file, each frame with its time. With 10 s
 140 MB. What happens between two frames is missing in the file; alarms, chart and log still work with every frame. The interval
 can only be changed before recording. The speeds 60× and 600× help with playback.
 
-**Compress raw data losslessly** (*added after version 0.10.1*): new raw data needs less space, including that of photos, interval
+**Compress raw data losslessly** (*since version 0.11.0*): new raw data needs less space, including that of photos, interval
 series and alarms. Every value is kept to the bit. How much it saves depends on the noise of the camera, because noise cannot be
 compressed:
 
@@ -984,7 +984,7 @@ The file names are German in both languages.
 **`.tcraw`** – header: `TCRAW001`, width and height (u32 each, little-endian), 8 bytes reserved. Then for each frame the time in ms
 (f64) and the raw values (u16, kelvin × 64).
 
-**`.tcraw`, compressed** (*added after version 0.10.1*) – header as above, but `TCRAW002`. Then for each frame: length of the data
+**`.tcraw`, compressed** (*since version 0.11.0*) – header as above, but `TCRAW002`. Then for each frame: length of the data
 (u32), kind (u8: 0 = raw values as above, 1 = packed), `WBF`, time in ms (f64), CRC-32 over these 16 bytes and the data (u32), the
 data. The directory is at the end: for each frame its position in the file (u64) and time (f64), then the start of the directory
 (u64), the count (u32), CRC-32 (u32), `WBSINDEX`. Every frame is packed on its own; the method is in `src/pack.rs`.
