@@ -24,7 +24,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Bild vergrößern und verschieben | Vorhanden | ab Version 0.9.0; `zoom.rs`, Mausrad bis 16-fach; nur die Ansicht, alle Werkzeuge treffen auch gedreht und gespiegelt |
 | Taupunkt anzeigen | Vorhanden | ab Version 0.9.0; Isotherme „Taupunkt“ mit Abstand, Wert im Reiter „Emission“; gegen Tabellenwerte geprüft |
 | Jedes Bild messen, auch wenn das Fenster nicht nachkommt | Vorhanden | ab Version 0.9.0; Alarme, Verlauf, Protokoll und Rohdaten mit der Zeit des Bildes; mit künstlich gebremstem Fenster geprüft; bis zu gut drei Minuten Stillstand des Fensters |
-| Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | |
+| Drehen, Spiegeln, Rauschfilter, Interpolation | Vorhanden | nach Version 0.11.0 dazugekommen: Messwerkzeuge drehen sich mit dem Live-Bild mit |
 | Standbild | Vorhanden | nur die Anzeige steht; Alarme, Verlauf, Aufnahmen und CAN laufen weiter |
 | Einheiten °C, °F, K | Vorhanden | auch bei Alarmgrenzen, Isotherme und Emissionswerten; die Fernsteuerungs-Seite nimmt Grenzen in °C an |
 
@@ -36,6 +36,7 @@ Der Status ist am Quellcode geprüft. Die Bedienung beschreibt das [Handbuch](do
 | Eigene Materialien anlegen | Vorhanden | Reiter „Emission“ |
 | Reflektierte Temperatur, Luft, Entfernung, Feuchte, Offset | Vorhanden | Luftweg als Näherung für 8–14 µm |
 | Abgleich mit mehreren Messpunkten | Vorhanden | ab Version 0.11.0; `calib.rs`, bis 12 Paare aus angezeigter und wahrer Temperatur, ab Werk keine; Aufnahmen behalten ihren Abgleich; mit echter Kamera noch nicht geprüft |
+| „Kein Wert“ statt unmöglicher Temperaturen | Vorhanden | nach Version 0.11.0 dazugekommen; lösen keinen Alarm aus, zählen nirgends mit, bleiben in Protokoll und Tabelle leer |
 | Emissionsgrad je Messwerkzeug | Vorhanden | „eigenes ε“ in der Werkzeugkarte |
 | Emissionsgrad aus bekannter Temperatur berechnen | Vorhanden | ab Version 0.9.0; `known.rs`, Reiter „Emission“; meldet zu kleinen Unterschied und unmögliche Angaben; mit echter Kamera noch nicht geprüft |
 | Tests der Berechnung | Vorhanden | unabhängig gerechnetes Strahlungsmodell; Vergleichswerte aus 0.6.0; Anzeige, Verlauf, CSV, Webseite, Bericht und CAN zeigen dieselbe Zahl |

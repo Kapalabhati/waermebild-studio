@@ -665,6 +665,8 @@ pub struct ThermoApp {
     smooth_view: bool,
     noise_filter: u8,
     rotation: u8,
+    /// how the pictures were turned to which the tools belong
+    tools_turn: Turn,
     flip_h: bool,
     flip_v: bool,
     show_max: bool,
@@ -890,6 +892,7 @@ impl ThermoApp {
             smooth_view: true,
             noise_filter: 1,
             rotation: 0,
+            tools_turn: (0, false, false),
             flip_h: false,
             flip_v: false,
             show_max: true,
@@ -1386,7 +1389,11 @@ impl ThermoApp {
         self.tools.clear();
         self.selected_tool = None;
         self.analysis_region = None;
+        // the picture on display can still be turned as before
+        let old = self.tools_turn.0 % 2 != self.rotation % 2 && matches!(self.source, Source::Camera(_) | Source::Demo(_));
+        self.tools_turn = self.turn();
         let (w, h) = match &self.frame {
+            Some(f) if old => (f.h, f.w),
             Some(f) => (f.w, f.h),
             None if self.rotation % 2 == 1 => (SENSOR_H, SENSOR_W),
             None => (SENSOR_W, SENSOR_H),
@@ -2110,6 +2117,7 @@ impl ThermoApp {
         }
         self.ema = None;
         self.rates.see(&f);
+        self.tools_turn = self.turn(); // the tools belong to this picture, whatever is set
         if let Some(old) = &self.frame {
             if old.w != f.w || old.h != f.h {
                 let (w, h) = (f.w as f32, f.h as f32);
@@ -2120,6 +2128,10 @@ impl ThermoApp {
         }
         self.frame = Some(f);
         self.new_frame = true;
+    }
+
+    fn turn(&self) -> Turn {
+        (self.rotation, self.flip_h, self.flip_v)
     }
 
     #[cfg(test)]
@@ -2138,7 +2150,8 @@ impl ThermoApp {
                 break;
             }
         }
-        let turned = (self.rotation, self.flip_h, self.flip_v);
+        let turned = self.turn();
+        self.turn_tools((raw.w, raw.h));
         let f = raw.transformed(self.rotation, self.flip_h, self.flip_v);
         self.view.follow(turned);
         self.file_since = None; // recordings of the live picture go on
@@ -2252,7 +2265,9 @@ impl ThermoApp {
         match self.range_mode {
             RangeMode::Auto => {
                 let (mut lo, mut hi) = (self.stats.min, self.stats.max);
-                if hi - lo < 2.0 {
+                if lo.is_nan() {
+                    (lo, hi) = (self.cur_lo, self.cur_hi); // nothing has a value
+                } else if hi - lo < 2.0 {
                     let m = (hi + lo) / 2.0;
                     lo = m - 1.0;
                     hi = m + 1.0;
@@ -2285,6 +2300,15 @@ impl ThermoApp {
             }
             self.colors.push(c);
         }
+    }
+
+    /// The range of the picture as a fixed one.
+    fn keep_range(&mut self) {
+        if self.stats.min.is_finite() {
+            self.man_lo = (self.stats.min * 2.0).floor() / 2.0;
+            self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
+        }
+        self.range_mode = RangeMode::Manual;
     }
 
     fn upload_picture(&mut self, ctx: &egui::Context) {
@@ -2491,10 +2515,10 @@ impl ThermoApp {
             let (w, h) = self.frame_size();
             m.push(Mark::Cross { x: (w / 2) as f32, y: (h / 2) as f32, color: Color32::WHITE });
         }
-        if self.show_max {
+        if self.show_max && self.stats.max.is_finite() {
             m.push(Mark::Cross { x: self.stats.max_pos.0 as f32, y: self.stats.max_pos.1 as f32, color: HOT });
         }
-        if self.show_min {
+        if self.show_min && self.stats.min.is_finite() {
             m.push(Mark::Cross { x: self.stats.min_pos.0 as f32, y: self.stats.min_pos.1 as f32, color: COLD });
         }
         m
@@ -3024,11 +3048,7 @@ impl ThermoApp {
                     _ => {}
                 }
             }
-            "bereich_uebernehmen" => {
-                self.man_lo = (self.stats.min * 2.0).floor() / 2.0;
-                self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
-                self.range_mode = RangeMode::Manual;
-            }
+            "bereich_uebernehmen" => self.keep_range(),
             "emission_zuruecksetzen" => self.emission = EmissionSettings { cal: self.emission.cal, ..Default::default() },
             "standbild" => self.set_frozen(!self.frozen),
             "neu" => {
@@ -3983,12 +4003,12 @@ impl ThermoApp {
                 painter.line_segment([c - Vec2::new(0.0, 14.0), c + Vec2::new(0.0, 14.0)], s);
                 label_box(&painter, c + Vec2::new(14.0, 6.0), &fmt_t(self.stats.center, self.unit), Color32::WHITE, &font);
             }
-            if self.show_max {
+            if self.show_max && self.stats.max.is_finite() {
                 let p = to_screen(self.stats.max_pos.0 as f32, self.stats.max_pos.1 as f32);
                 triangle(&painter, p, true, HOT);
                 label_box(&painter, p + Vec2::new(10.0, -24.0), &format!("▲ {}", fmt_t(self.stats.max, self.unit)), HOT, &font);
             }
-            if self.show_min {
+            if self.show_min && self.stats.min.is_finite() {
                 let p = to_screen(self.stats.min_pos.0 as f32, self.stats.min_pos.1 as f32);
                 triangle(&painter, p, false, COLD);
                 label_box(&painter, p + Vec2::new(10.0, 6.0), &format!("▼ {}", fmt_t(self.stats.min, self.unit)), COLD, &font);
@@ -4378,9 +4398,7 @@ impl ThermoApp {
             });
         });
         if ui.button(tr("Aktuellen Bereich übernehmen")).on_hover_text(tr("Aktuelle Min/Max-Werte als festen Bereich verwenden")).clicked() {
-            self.man_lo = (self.stats.min * 2.0).floor() / 2.0;
-            self.man_hi = (self.stats.max * 2.0).ceil() / 2.0;
-            self.range_mode = RangeMode::Manual;
+            self.keep_range();
         }
         ui.checkbox(&mut self.spread, tr("Farben nach Häufigkeit verteilen")).on_hover_text(tr("Viele Farben für häufige Temperaturen, wenige für seltene. Kleine Unterschiede bleiben sichtbar, auch neben etwas sehr Heißem. Messwerte ändern sich nicht."));
         section(ui, tr("Isotherme (Hervorhebung)"));
@@ -4493,6 +4511,11 @@ impl ThermoApp {
             });
         });
         self.own_materials_ui(ui);
+        if self.stats.none > 0 && !self.temps.is_empty() {
+            let part = self.stats.none as f32 * 100.0 / self.temps.len() as f32;
+            let percent = if part < 0.1 { trf!("unter {p}", p = fmt_num(0.1, 1)) } else { fmt_num(part, 1) };
+            ui.label(RichText::new(trf!("⚠ {percent} % des Bildes haben keinen Wert: Dort kommt weniger Strahlung an, als die Spiegelung der Umgebung allein ergäbe. Emissionsgrad oder reflektierte Temperatur passen nicht.", percent = percent)).small().color(colors().error));
+        }
         ui.label(RichText::new(tr("Glänzende Metalle spiegeln stark – dort am besten mattes Klebeband aufkleben oder Kreidespray auftragen (ε 0,95) und darauf messen.")).small().color(colors().muted));
         self.known_ui(ui);
         section(ui, tr("Umgebung"));
@@ -5092,7 +5115,10 @@ impl ThermoApp {
         let raw_vals = shape.map(|s| region_values(&s, &temps, w, h)).unwrap_or(temps);
         let is_line = matches!(shape, Some(Shape::Line { .. }));
         let mut sorted = raw_vals.clone();
-        let Some(st) = region_stats(&mut sorted) else { return };
+        let Some(st) = region_stats(&mut sorted) else {
+            ui.label(tr("kein Wert"));
+            return;
+        };
         let u = self.unit;
         let above = raw_vals.iter().filter(|v| **v >= self.analysis_threshold).count();
         egui::Grid::new("stats").num_columns(4).spacing([18.0, 6.0]).striped(true).show(ui, |ui| {
@@ -5127,7 +5153,7 @@ impl ThermoApp {
         let bins = 60usize;
         let span = (st.max - st.min).max(0.1);
         let mut hist = vec![0u32; bins];
-        for v in &raw_vals {
+        for v in &sorted {
             let b = (((v - st.min) / span) * bins as f32).floor().clamp(0.0, bins as f32 - 1.0) as usize;
             hist[b] += 1;
         }
@@ -5172,17 +5198,26 @@ impl ThermoApp {
             let p = ui.painter();
             p.rect_filled(r, 4.0, colors().plot);
             let inner = r.shrink2(Vec2::new(40.0, 12.0));
-            let pts: Vec<Pos2> = prof
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    Pos2::new(
-                        inner.left() + i as f32 / (prof.len() - 1) as f32 * inner.width(),
-                        inner.bottom() - (v - st.min) / span * inner.height(),
-                    )
-                })
-                .collect();
-            p.line(pts, Stroke::new(2.0, colors().accent));
+            let at = |i: usize, v: f32| {
+                Pos2::new(
+                    inner.left() + i as f32 / (prof.len() - 1) as f32 * inner.width(),
+                    inner.bottom() - (v - st.min) / span * inner.height(),
+                )
+            };
+            // pixels without a value leave a gap
+            let mut i = 0;
+            for part in prof.split(|v| v.is_nan()) {
+                match part {
+                    [] => {}
+                    [v] => {
+                        p.circle_filled(at(i, *v), 1.5, colors().accent);
+                    }
+                    _ => {
+                        p.line(part.iter().enumerate().map(|(k, v)| at(i + k, *v)).collect(), Stroke::new(2.0, colors().accent));
+                    }
+                }
+                i += part.len() + 1;
+            }
             p.text(Pos2::new(inner.left() - 4.0, inner.top()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.max), 1), f.clone(), colors().muted);
             p.text(Pos2::new(inner.left() - 4.0, inner.bottom()), Align2::RIGHT_CENTER, fmt_num(u.from_c(st.min), 1), f.clone(), colors().muted);
             if let Some(pos) = resp.hover_pos() {
@@ -5407,101 +5442,64 @@ fn saved_tools(v: &mut Values) -> Vec<Tool> {
     out
 }
 
+/// Reading of these pixels; those without a value do not count.
+fn read_pixels(px: impl Iterator<Item = (usize, usize)>, temps: &[f32], w: usize) -> Reading {
+    let mut r = Reading { min: f32::MAX, max: f32::MIN, ..Reading::one(f32::NAN) };
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for (x, y) in px {
+        let t = temps[y * w + x];
+        if t.is_nan() {
+            continue;
+        }
+        sum += t as f64;
+        n += 1;
+        if t < r.min {
+            r.min = t;
+            r.min_pos = (x, y);
+        }
+        if t > r.max {
+            r.max = t;
+            r.max_pos = (x, y);
+        }
+    }
+    if n == 0 {
+        return Reading::one(f32::NAN);
+    }
+    r.avg = (sum / n as f64) as f32;
+    r.value = r.max;
+    r
+}
+
 fn measure(shape: &Shape, temps: &[f32], w: usize, h: usize) -> Reading {
     if temps.len() != w * h || w == 0 || h == 0 {
         return Reading::one(f32::NAN);
     }
-    if matches!(shape, Shape::Circle { .. } | Shape::Poly { .. }) {
-        // all pixels whose centre lies inside the outline
-        let (bx0, by0, bx1, by1) = shape.bbox();
-        let cl = |v: f32, m: usize| v.clamp(0.0, (m - 1) as f32);
-        let (a, c) = (cl(bx0.floor(), w) as usize, cl(bx1.ceil(), w) as usize);
-        let (b, d) = (cl(by0.floor(), h) as usize, cl(by1.ceil(), h) as usize);
-        let mut r = Reading { value: 0.0, min: f32::MAX, max: f32::MIN, avg: 0.0, max_pos: (a, b), min_pos: (a, b) };
-        let mut sum = 0.0f64;
-        let mut n = 0usize;
-        for y in b..=d {
-            for x in a..=c {
-                if !shape.contains(x as f32, y as f32) {
-                    continue;
-                }
-                let t = temps[y * w + x];
-                sum += t as f64;
-                n += 1;
-                if t < r.min {
-                    r.min = t;
-                    r.min_pos = (x, y);
-                }
-                if t > r.max {
-                    r.max = t;
-                    r.max_pos = (x, y);
-                }
-            }
-        }
-        if n == 0 {
-            // tiny outline: use the pixel in the middle
-            let (x, y) = (cl(((bx0 + bx1) / 2.0).round(), w) as usize, cl(((by0 + by1) / 2.0).round(), h) as usize);
-            let v = temps[y * w + x];
-            return Reading { value: v, min: v, max: v, avg: v, max_pos: (x, y), min_pos: (x, y) };
-        }
-        r.avg = (sum / n as f64) as f32;
-        r.value = r.max;
-        return r;
-    }
+    let cl = |v: f32, m: usize| v.clamp(0.0, (m - 1) as f32) as usize;
     match *shape {
-        Shape::Circle { .. } | Shape::Poly { .. } => unreachable!(),
         Shape::Delta { .. } => Reading::one(f32::NAN), // see measure_tools
+        Shape::Circle { .. } | Shape::Poly { .. } => {
+            // all pixels whose centre lies inside the outline
+            let (bx0, by0, bx1, by1) = shape.bbox();
+            let (a, c) = (cl(bx0.floor(), w), cl(bx1.ceil(), w));
+            let (b, d) = (cl(by0.floor(), h), cl(by1.ceil(), h));
+            let mut px = (b..=d).flat_map(|y| (a..=c).map(move |x| (x, y))).filter(|p| shape.contains(p.0 as f32, p.1 as f32)).peekable();
+            if px.peek().is_none() {
+                // tiny outline: use the pixel in the middle
+                let (x, y) = (cl(((bx0 + bx1) / 2.0).round(), w), cl(((by0 + by1) / 2.0).round(), h));
+                return Reading { max_pos: (x, y), min_pos: (x, y), ..Reading::one(temps[y * w + x]) };
+            }
+            read_pixels(px, temps, w)
+        }
         Shape::Spot { x, y } => {
-            let (xi, yi) = (x.round().clamp(0.0, (w - 1) as f32) as usize, y.round().clamp(0.0, (h - 1) as f32) as usize);
-            let v = spot_value(temps, w, h, xi, yi);
-            Reading { value: v, min: v, max: v, avg: v, max_pos: (xi, yi), min_pos: (xi, yi) }
+            let (xi, yi) = (cl(x.round(), w), cl(y.round(), h));
+            Reading { max_pos: (xi, yi), min_pos: (xi, yi), ..Reading::one(spot_value(temps, w, h, xi, yi)) }
         }
         Shape::Area { x0, y0, x1, y1 } => {
-            let cl = |v: f32, m: usize| v.round().clamp(0.0, (m - 1) as f32) as usize;
-            let (a, c) = (cl(x0.min(x1), w), cl(x0.max(x1), w));
-            let (b, d) = (cl(y0.min(y1), h), cl(y0.max(y1), h));
-            let mut r = Reading { value: 0.0, min: f32::MAX, max: f32::MIN, avg: 0.0, max_pos: (a, b), min_pos: (a, b) };
-            let mut sum = 0.0f64;
-            let mut n = 0;
-            for y in b..=d {
-                for x in a..=c {
-                    let t = temps[y * w + x];
-                    sum += t as f64;
-                    n += 1;
-                    if t < r.min {
-                        r.min = t;
-                        r.min_pos = (x, y);
-                    }
-                    if t > r.max {
-                        r.max = t;
-                        r.max_pos = (x, y);
-                    }
-                }
-            }
-            r.avg = (sum / n.max(1) as f64) as f32;
-            r.value = r.max;
-            r
+            let (a, c) = (cl(x0.min(x1).round(), w), cl(x0.max(x1).round(), w));
+            let (b, d) = (cl(y0.min(y1).round(), h), cl(y0.max(y1).round(), h));
+            read_pixels((b..=d).flat_map(|y| (a..=c).map(move |x| (x, y))), temps, w)
         }
-        Shape::Line { x0, y0, x1, y1 } => {
-            let px = line_pixels(x0, y0, x1, y1, w, h);
-            let mut r = Reading { value: 0.0, min: f32::MAX, max: f32::MIN, avg: 0.0, max_pos: (0, 0), min_pos: (0, 0) };
-            let mut sum = 0.0f64;
-            for (x, y) in &px {
-                let t = temps[y * w + x];
-                sum += t as f64;
-                if t < r.min {
-                    r.min = t;
-                    r.min_pos = (*x, *y);
-                }
-                if t > r.max {
-                    r.max = t;
-                    r.max_pos = (*x, *y);
-                }
-            }
-            r.avg = (sum / px.len().max(1) as f64) as f32;
-            r.value = r.max;
-            r
-        }
+        Shape::Line { x0, y0, x1, y1 } => read_pixels(line_pixels(x0, y0, x1, y1, w, h).into_iter(), temps, w),
     }
 }
 
@@ -5631,6 +5629,9 @@ fn galley_box(p: &egui::Painter, pos: Pos2, g: std::sync::Arc<egui::Galley>, col
 
 /// Marks where the Max (▲) and Min (▼) of a line or area are, when they are selected.
 fn extreme_marks(p: &egui::Painter, t: &Tool, col: Color32, to_screen: &dyn Fn(f32, f32) -> Pos2) {
+    if t.reading.max.is_nan() {
+        return;
+    }
     if t.metrics[0] {
         let c = to_screen(t.reading.max_pos.0 as f32, t.reading.max_pos.1 as f32);
         small_triangle(p, c, true, col);
@@ -6574,6 +6575,118 @@ mod tests {
             let want = app.lut.c((295.0f32 * 64.0) as u16);
             assert!((app.tools[0].reading.value - want).abs() < 0.1, "{} statt {want}", app.tools[0].reading.value);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A point on the cup stays on the cup: every kind of tool reads the same after turning and
+    /// mirroring, also behind a still picture and after undoing.
+    #[test]
+    fn tools_turn_with_the_picture() {
+        let (mut app, dir) = measuring_app("werkzeuge_drehen");
+        let ctx = app.egui_ctx.clone();
+        app.source = Source::Camera("Testkamera".into());
+        app.tools.clear();
+        let f = ThermalFrame { w: 256, h: 192, raw: (0..256 * 192).map(|i| 19_000 + (i % 256) as u16 * 7 + (i / 256) as u16 * 3).collect() };
+        app.incoming(f.clone());
+        let shapes = [
+            Shape::Spot { x: 40.0, y: 30.0 },
+            Shape::Area { x0: 100.0, y0: 20.0, x1: 140.0, y1: 35.0 },
+            Shape::Line { x0: 10.0, y0: 150.0, x1: 60.0, y1: 150.0 },
+            Shape::Circle { cx: 200.0, cy: 100.0, r: 12.0 },
+            Shape::poly(&[(20.25, 80.25), (60.5, 90.25), (30.25, 120.75)]), // no pixel exactly on the outline
+        ];
+        let ids = shapes.map(|s| app.add_tool(s));
+        app.add_tool(Shape::Delta { a: ids[0], b: ids[3] });
+        app.undo.reset(app.snapshot());
+        app.process(&ctx);
+        let read = |app: &ThermoApp| app.tools.iter().map(|t| [t.reading.max, t.reading.avg, t.reading.min]).collect::<Vec<_>>();
+        let same = |app: &ThermoApp, want: &[[f32; 3]]| read(app).iter().zip(want).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02));
+        let want = read(&app);
+        for t in [(1, false, false), (1, true, false), (3, true, true), (2, false, true), (0, false, false)] {
+            (app.rotation, app.flip_h, app.flip_v) = t;
+            app.set_frozen(true);
+            app.incoming(f.clone());
+            app.process(&ctx);
+            assert!(!app.frozen && same(&app, &want), "{t:?}: {:?} statt {want:?}", read(&app));
+            app.undo_tick(&ctx);
+            assert!(!app.undo.can_undo(), "Drehen ist kein Schritt");
+        }
+        assert_eq!(app.tools.iter().take(5).map(|t| t.shape).collect::<Vec<_>>(), shapes);
+
+        // a step from before turning
+        app.tools.remove(0);
+        app.undo_tick(&ctx);
+        app.rotation = 3;
+        app.incoming(f.clone());
+        app.undo_step(true);
+        app.new_frame = true;
+        app.process(&ctx);
+        assert!(app.tools.len() == 6 && same(&app, &want), "{:?}", read(&app));
+
+        // the settings know the tools as they are now, and the next start does not turn them again
+        let shapes = app.tools.iter().map(|t| t.shape).collect::<Vec<_>>();
+        app.settings_tick(true);
+        let (mut b, _c) = start_app(&dir);
+        b.source = Source::Camera("Testkamera".into());
+        b.incoming(f.clone());
+        assert_eq!(b.tools.iter().take(5).map(|t| t.shape).collect::<Vec<_>>(), shapes[..5]);
+
+        // an opened file comes as it was saved: its tools stay
+        b.incoming_from_file(f.clone());
+        let before = b.tools.iter().map(|t| t.shape).collect::<Vec<_>>();
+        b.rotation = 0;
+        b.incoming_from_file(f);
+        assert_eq!(b.tools.iter().map(|t| t.shape).collect::<Vec<_>>(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Bare metal with a far too high reflected temperature: no value, so no alarm either, and
+    /// empty cells in the log.
+    #[test]
+    fn impossible_temperatures_raise_no_alarm() {
+        let (mut app, dir) = measuring_app("kein_wert");
+        let ctx = app.egui_ctx.clone();
+        app.source = Source::Camera("Testkamera".into());
+        app.tools.clear();
+        // left half 20 °C, right half 60 °C
+        let f = ThermalFrame { w: 256, h: 192, raw: (0..256 * 192).map(|i| c_to_raw(if i % 256 < 128 { 20.0 } else { 60.0 })).collect() };
+        for x0 in [10.0, 150.0, 100.0] {
+            app.add_tool(Shape::Area { x0, y0: 10.0, x1: x0 + 50.0, y1: 50.0 });
+            let t = app.tools.last_mut().unwrap();
+            (t.lo_on, t.lo, t.lo_metric) = (true, -10.0, Metric::Min);
+        }
+        app.emission = EmissionSettings { emissivity: 0.2, reflected_c: 40.0, distance_m: 0.0, ..Default::default() };
+        app.incoming(f.clone());
+        app.process(&ctx);
+        let r = |i: usize| app.tools[i].reading;
+        assert!(r(0).max.is_nan() && r(0).avg.is_nan() && !app.tools.iter().any(|t| t.in_alarm));
+        assert!(r(1).min > 60.0 && r(2).min == r(1).min, "zählt nur, was einen Wert hat");
+        assert_eq!((app.stats.none, app.stats.min), (128 * 192, r(1).min));
+        assert!(app.cur_lo.is_finite() && app.cur_hi.is_finite());
+        // the same reading with settings that fit is an alarm
+        app.emission.reflected_c = 28.0;
+        app.incoming(f.clone());
+        app.process(&ctx);
+        assert!(app.tools[0].in_alarm && app.tools[0].reading.min < -10.0, "{}", app.tools[0].reading.min);
+
+        // nothing at all has a value
+        app.emission.reflected_c = 150.0;
+        app.emission.emissivity = 0.05;
+        app.incoming(f);
+        app.process(&ctx);
+        assert!(app.stats.max.is_nan() && app.stats.center.is_nan() && !app.tools.iter().any(|t| t.in_alarm));
+        assert!(app.cur_lo.is_finite() && app.cur_hi > app.cur_lo);
+        let ids = app.csv_ids();
+        let row = app.csv_row(&ids, Instant::now());
+        assert!(row[2..row.len() - 1].iter().all(|c| c.is_empty()), "{row:?}");
+        assert!(app.can_signals().1.iter().take(4).all(|v| v.is_nan()));
+        assert!(app.stream_json().contains("null") && !app.stream_json().contains("NaN"));
+        let (lo, hi) = (app.man_lo, app.man_hi);
+        app.keep_range();
+        assert_eq!((app.man_lo, app.man_hi), (lo, hi));
+        app.remember_picture();
+        assert!(app.difference().unwrap().d.iter().all(|d| d.is_nan()));
+        app.capture(app.look(2, true), chrono::Local::now()).draw();
         let _ = std::fs::remove_dir_all(dir);
     }
 

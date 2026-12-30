@@ -54,6 +54,40 @@ impl ThermalFrame {
     }
 }
 
+/// Quarter turns clockwise, then mirrored horizontally and vertically.
+pub type Turn = (u8, bool, bool);
+
+/// Point (centres of pixels are whole numbers) of a picture turned by `from` → the same point when
+/// it is turned by `to`. `w`, `h`: size of the picture as the camera delivers it.
+pub fn turn_point((mut x, mut y): (f32, f32), (w, h): (usize, usize), from: Turn, to: Turn) -> (f32, f32) {
+    let (mx, my) = (w as f32 - 1.0, h as f32 - 1.0);
+    let ends = |q: u8| if q % 2 == 1 { (my, mx) } else { (mx, my) };
+    let mirror = |x: &mut f32, y: &mut f32, t: Turn| {
+        let (ex, ey) = ends(t.0);
+        if t.1 {
+            *x = ex - *x;
+        }
+        if t.2 {
+            *y = ey - *y;
+        }
+    };
+    mirror(&mut x, &mut y, from);
+    let (x, y) = match from.0 % 4 {
+        0 => (x, y),
+        1 => (y, my - x),
+        2 => (mx - x, my - y),
+        _ => (mx - y, x),
+    };
+    let (mut x, mut y) = match to.0 % 4 {
+        0 => (x, y),
+        1 => (my - y, x),
+        2 => (mx - x, my - y),
+        _ => (y, mx - x),
+    };
+    mirror(&mut x, &mut y, to);
+    (x, y)
+}
+
 pub fn c_to_raw(c: f32) -> u16 {
     ((c + 273.15) * 64.0).round().clamp(0.0, 65535.0) as u16
 }
@@ -116,8 +150,18 @@ impl EmissionSettings {
         Some(C * g / (B - g))
     }
 
-    /// Correct an apparent (black body) temperature in Kelvin.
+    /// Colder than this (in K, −150 °C) no thermal camera measures; there the result only says
+    /// that the settings do not fit the object.
+    const COLDEST: f32 = 123.15;
+
+    /// Correct an apparent (black body) temperature in Kelvin. NaN when less radiation arrives than
+    /// the reflection and the air alone would give: then no temperature of the object fits.
     pub fn correct_kelvin(&self, t_app: f32) -> f32 {
+        let t = self.corrected(t_app);
+        if t >= Self::COLDEST { t } else { f32::NAN }
+    }
+
+    fn corrected(&self, t_app: f32) -> f32 {
         let e = self.emissivity.clamp(0.01, 1.0);
         let tau = self.transmission();
         if (e - 1.0).abs() < 1e-4 && (tau - 1.0).abs() < 1e-4 {
@@ -129,7 +173,7 @@ impl EmissionSettings {
         let wr = tr.powi(4);
         let wa = ta.powi(4);
         let wobj = (w - (1.0 - e) * tau * wr - (1.0 - tau) * wa) / (e * tau);
-        wobj.max(1.0).powf(0.25)
+        wobj.max(0.0).powf(0.25)
     }
 
     /// The emissivity with which an apparent temperature (black body, in Kelvin) becomes the known
@@ -190,7 +234,7 @@ pub enum EpsError {
     NothingOwn,
 }
 
-/// Lookup table raw value -> object temperature in °C.
+/// Lookup table raw value -> object temperature in °C; NaN = no temperature fits.
 pub struct TempLut {
     pub table: Vec<f32>,
     pub settings: EmissionSettings,
@@ -437,6 +481,8 @@ pub struct FrameStats {
     pub max: f32,
     pub mean: f32,
     pub center: f32,
+    /// pixels without a value; they count nowhere else
+    pub none: usize,
     pub min_pos: (usize, usize),
     pub max_pos: (usize, usize),
 }
@@ -445,6 +491,10 @@ pub fn frame_stats(temps: &[f32], w: usize, h: usize) -> FrameStats {
     let mut s = FrameStats { min: f32::MAX, max: f32::MIN, ..Default::default() };
     let mut sum = 0.0f64;
     for (i, &t) in temps.iter().enumerate() {
+        if t.is_nan() {
+            s.none += 1;
+            continue;
+        }
         sum += t as f64;
         if t < s.min {
             s.min = t;
@@ -455,12 +505,15 @@ pub fn frame_stats(temps: &[f32], w: usize, h: usize) -> FrameStats {
             s.max_pos = (i % w, i / w);
         }
     }
-    s.mean = (sum / temps.len().max(1) as f64) as f32;
+    s.mean = (sum / temps.len().saturating_sub(s.none).max(1) as f64) as f32;
+    if s.none > 0 && s.none == temps.len() {
+        (s.min, s.max, s.mean) = (f32::NAN, f32::NAN, f32::NAN);
+    }
     s.center = spot_value(temps, w, h, w / 2, h / 2);
     s
 }
 
-/// 3x3 mean around a pixel.
+/// 3x3 mean around a pixel, of those with a value.
 pub fn spot_value(temps: &[f32], w: usize, h: usize, x: usize, y: usize) -> f32 {
     let mut sum = 0.0;
     let mut n = 0.0;
@@ -469,8 +522,11 @@ pub fn spot_value(temps: &[f32], w: usize, h: usize, x: usize, y: usize) -> f32 
             let xx = x as i32 + dx;
             let yy = y as i32 + dy;
             if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
-                sum += temps[yy as usize * w + xx as usize];
-                n += 1.0;
+                let t = temps[yy as usize * w + xx as usize];
+                if !t.is_nan() {
+                    sum += t;
+                    n += 1.0;
+                }
             }
         }
     }
@@ -491,7 +547,9 @@ pub struct RegionStats {
     pub count: usize,
 }
 
+/// `None` when no pixel has a value.
 pub fn region_stats(values: &mut Vec<f32>) -> Option<RegionStats> {
+    values.retain(|v| !v.is_nan());
     if values.is_empty() {
         return None;
     }
@@ -727,16 +785,70 @@ mod tests {
         let s = EmissionSettings { emissivity: 0.7, offset_c: 1.5, ..Default::default() };
         let lut = TempLut::build(&s);
         assert_eq!(lut.table.len(), 65536);
-        assert!(lut.table.iter().all(|t| t.is_finite()));
-        assert!(lut.table.windows(2).all(|w| w[1] >= w[0]));
+        whole(&lut);
         let raw = c_to_raw(50.0);
         assert_eq!(raw, 20682); // 323,15 K × 64, rounded
         assert!((lut.c(raw) - (s.correct_kelvin(raw as f32 / 64.0) - 273.15 + 1.5)).abs() < 1e-4);
-        // extreme settings must not produce "not a number"
-        for e in [0.01, 1.0] {
-            let lut = TempLut::build(&settings(e, 600.0, -50.0, 100.0, 1.0));
-            assert!(lut.table.iter().all(|t| t.is_finite()));
+        for e in [0.01, 0.05, 0.5, 1.0] {
+            whole(&TempLut::build(&settings(e, 600.0, -50.0, 100.0, 1.0)));
+            whole(&TempLut::build(&settings(e, 22.0, 22.0, 0.0, 0.0)));
         }
+    }
+
+    /// First no values, from one raw value on only rising temperatures.
+    fn whole(lut: &TempLut) {
+        let first = lut.table.partition_point(|t| t.is_nan());
+        assert!(first > 0 && first < 65536, "{first}");
+        assert!(lut.table[first..].iter().all(|t| t.is_finite()));
+        assert!(lut.table[first..].windows(2).all(|w| w[1] >= w[0]));
+        assert!(lut.table[first] > -151.0 + lut.settings.offset_c);
+    }
+
+    /// Polished metal that reflects 40 °C, while only the radiation of 20 °C arrives: no
+    /// temperature fits. What the camera can have seen always gets its value back.
+    #[test]
+    fn impossible_temperatures_have_no_value() {
+        let s = settings(0.05, 40.0, 22.0, 0.0, 0.0);
+        assert!(s.object_c(293.15).is_nan() && s.before_cal_c(293.15).is_nan());
+        for obj in [-40.0f32, 0.0, 25.0, 300.0] {
+            assert!((s.object_c(apparent_k(obj, &s)) - obj).abs() < 0.5, "{obj}");
+        }
+        // also with a calibration
+        let cal = Calibration::NONE.with(20.0, 25.0).unwrap();
+        assert!(EmissionSettings { cal, ..s }.object_c(293.15).is_nan());
+        // usual settings lose nothing a camera shows
+        for e in [0.8, 0.95, 1.0] {
+            assert!(settings(e, 22.0, 22.0, 1.0, 0.5).object_c(273.15 - 40.0).is_finite());
+        }
+    }
+
+    /// All 256 ways from one orientation to another: every pixel keeps its raw value.
+    #[test]
+    fn points_turn_with_the_picture() {
+        let f = ThermalFrame { w: 5, h: 3, raw: (0..15).collect() };
+        let turn = |k: u8| (k % 4, k & 4 != 0, k & 8 != 0);
+        for (from, to) in (0..256u16).map(|k| (turn(k as u8 % 16), turn((k / 16) as u8))) {
+            let (a, b) = (f.transformed(from.0, from.1, from.2), f.transformed(to.0, to.1, to.2));
+            for (x, y) in (0..a.w * a.h).map(|i| (i % a.w, i / a.w)) {
+                let p = turn_point((x as f32, y as f32), (5, 3), from, to);
+                assert!(p.0 >= 0.0 && p.1 >= 0.0 && (p.0 as usize) < b.w && (p.1 as usize) < b.h, "{from:?} {to:?} {p:?}");
+                assert_eq!(b.get(p.0 as usize, p.1 as usize), a.get(x, y), "{from:?} {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pixels_without_a_value_do_not_count() {
+        const N: f32 = f32::NAN;
+        let t = [N, 10.0, 20.0, N, N, 60.0, N, N, N];
+        let s = frame_stats(&t, 3, 3);
+        assert_eq!((s.min, s.max, s.mean, s.center, s.none), (10.0, 60.0, 30.0, 30.0, 6));
+        assert_eq!((s.min_pos, s.max_pos), ((1, 0), (2, 1)));
+        let r = region_stats(&mut t.to_vec()).unwrap();
+        assert_eq!((r.min, r.max, r.mean, r.median, r.count), (10.0, 60.0, 30.0, 20.0, 3));
+        let s = frame_stats(&[N; 9], 3, 3);
+        assert!(s.min.is_nan() && s.max.is_nan() && s.mean.is_nan() && s.center.is_nan());
+        assert!(region_stats(&mut vec![N; 4]).is_none());
     }
 
     #[test]
@@ -773,18 +885,19 @@ mod tests {
         assert!(region_stats(&mut Vec::new()).is_none());
     }
 
-    /// Results of version 0.6.0: with unchanged settings a reading must never change.
+    /// Results of version 0.6.0: with unchanged settings a reading must never change. Only where it
+    /// said -272.15 °C is there no value today.
     #[test]
     fn same_temperatures_as_before() {
         let s = |emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c| EmissionSettings { emissivity, reflected_c, ambient_c, distance_m, humidity, offset_c, ..Default::default() };
         for (s, want) in [
             (EmissionSettings::default(), [-26.63411, 7.2294006, 23.823975, 51.41983, 105.1517, 360.2762]),
             (s(0.79, 35.0, 10.0, 5.0, 0.8, -1.5), [-52.456787, -2.125183, 19.578003, 53.55838, 115.70862, 391.6959]),
-            (s(0.30, 20.0, 25.0, 0.5, 0.2, 0.0), [-272.15, -27.928467, 31.903381, 98.78165, 196.7356, 564.43335f32]),
+            (s(0.30, 20.0, 25.0, 0.5, 0.2, 0.0), [f32::NAN, -27.928467, 31.903381, 98.78165, 196.7356, 564.43335f32]),
         ] {
             let lut = TempLut::build(&s);
             for (raw, want) in [16000u16, 18000, 19000, 20682, 24000, 40000].into_iter().zip(want) {
-                assert!((lut.c(raw) - want).abs() < 1e-3, "{s:?} {raw}: {} statt {want}", lut.c(raw));
+                assert!((lut.c(raw) - want).abs() < 1e-3 || (want.is_nan() && lut.c(raw).is_nan()), "{s:?} {raw}: {} statt {want}", lut.c(raw));
             }
         }
     }
@@ -797,12 +910,12 @@ mod tests {
             let plain = EmissionSettings { emissivity: e, offset_c: 1.5, ..Default::default() };
             let with = EmissionSettings { cal, ..plain };
             let (a, b) = (TempLut::build(&plain), TempLut::build(&with));
-            assert!(a.table.iter().zip(&b.table).all(|(a, b)| cal.apply(*a) == *b));
-            assert!(b.table.windows(2).all(|w| w[1] >= w[0]));
+            assert!(a.table.iter().zip(&b.table).all(|(a, b)| cal.apply(*a) == *b || (a.is_nan() && b.is_nan())));
+            whole(&b);
             // one point works like an offset
             let one = TempLut::build(&EmissionSettings { cal: Calibration::NONE.with(50.0, 52.0).unwrap(), ..plain });
             let offset = TempLut::build(&EmissionSettings { offset_c: 3.5, ..plain });
-            assert!(one.table.iter().zip(&offset.table).all(|(a, b)| (a - b).abs() < 1e-3));
+            assert!(one.table.iter().zip(&offset.table).all(|(a, b)| (a - b).abs() < 1e-3 || (a.is_nan() && b.is_nan())));
         }
         // the emissivity found makes the reading true, calibration included
         let s = EmissionSettings { cal, offset_c: 1.5, ..Default::default() };

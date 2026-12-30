@@ -57,7 +57,7 @@ impl Difference {
 
     fn largest(&self) -> f32 {
         let (lo, hi, _) = self.stats();
-        hi.abs().max(lo.abs())
+        hi.abs().max(lo.abs()).max(0.0) // also without any value
     }
 }
 
@@ -71,6 +71,9 @@ fn palette() -> Vec<Color32> {
 }
 
 fn color_of(pal: &[Color32], d: f32, span: f32) -> Color32 {
+    if d.is_nan() {
+        return Color32::from_gray(70); // no value in one of the pictures
+    }
     pal[((d / span.max(0.05) * 128.0).round() + 128.0).clamp(0.0, 256.0) as usize]
 }
 

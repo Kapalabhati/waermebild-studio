@@ -133,11 +133,11 @@ impl ThermoApp {
                 let (a, b) = at((w / 2) as f32, (h / 2) as f32);
                 labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Mitte {t}", t = fmt_t(self.stats.center, u)), color: Color32::WHITE });
             }
-            if self.show_max {
+            if self.show_max && self.stats.max.is_finite() {
                 let (a, b) = at(self.stats.max_pos.0 as f32, self.stats.max_pos.1 as f32);
                 labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Max {t}", t = fmt_t(self.stats.max, u)), color: HOT });
             }
-            if self.show_min {
+            if self.show_min && self.stats.min.is_finite() {
                 let (a, b) = at(self.stats.min_pos.0 as f32, self.stats.min_pos.1 as f32);
                 labels.push(Label { x: a, y: b, anchor: Anchor::Point, text: trf!("Min {t}", t = fmt_t(self.stats.min, u)), color: COLD });
             }

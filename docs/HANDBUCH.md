@@ -204,6 +204,12 @@ zurückstellen.
 **Wie wichtig das ist:** Ein Objekt hat 60 °C, in ihm spiegelt sich eine Umgebung mit 40 °C, eingestellt sind aber 22 °C.
 Bei ε 0,95 zeigt das Programm 60,7 °C, bei ε 0,30 schon 88 °C.
 
+**„–“ statt einer Temperatur** (*nach Version 0.11.0 dazugekommen*): Ist die reflektierte Temperatur zu hoch oder der
+Emissionsgrad zu klein eingestellt, kommt an manchen Stellen weniger Strahlung an, als die Spiegelung allein ergäbe. Dann passt
+keine Temperatur, und das Programm zeigt „–“ statt wie früher zum Beispiel −272 °C. Dasselbe gilt für Ergebnisse unter
+−150 °C. Solche Stellen lösen keinen Alarm aus, zählen bei Max, Mittel und Min nicht mit und bleiben im Protokoll und in
+der Temperatur-Tabelle leer. Im Bild haben sie die unterste Farbe. Der Reiter **Emission** nennt ihren Anteil am Bild.
+
 ### 4.4 Abstand und Größe des Objekts
 
 **Das Objekt muss groß genug im Bild sein.** Ein Messpunkt mittelt 3 × 3 Pixel. Ist das Bauteil kleiner, mischt sich der
@@ -339,7 +345,7 @@ Alles im Reiter **Bild**. Nichts davon ändert gespeicherte Rohdaten. Ganz unten
 | **Isotherme** | aus | färbt alles über, unter oder zwischen zwei Temperaturen in einer Farbe, oder alles bis zum **Taupunkt** |
 | **Bild weich zeichnen** | an | glättet nur die Anzeige |
 | **Rauschfilter** | Leicht | mittelt über die Zeit; bei schnellen Vorgängen *Aus* |
-| **Drehung**, **Spiegeln** | 0°, aus | auch links über ⟳ und ⇋ |
+| **Drehung**, **Spiegeln** | 0°, aus | auch links über ⟳ und ⇋; die Messwerkzeuge drehen sich mit, siehe [6.1](#61-ändern-und-löschen) |
 | **Einheit** | °C | °C, °F oder K |
 | **Max-Marke, Min-Marke, Mitte** | an | auch links über ▲ ▼ ⊕ |
 
@@ -396,6 +402,10 @@ angehaltene Bild.
 2. Ziehen verschiebt es, die weißen Griffe ändern die Größe.
 3. **Rechtsklick**, **Entf** oder 🗑 in der Liste löscht es.
 4. **Strg+Z** macht rückgängig, **Strg+Y** stellt wieder her. Das gilt für Werkzeuge und Emissionswerte.
+
+**Drehen und Spiegeln** (*nach Version 0.11.0 dazugekommen*): Wird das Live-Bild gedreht oder gespiegelt, bleiben alle Werkzeuge
+auf ihrem Objekt; ein Punkt auf der Tasse bleibt auf der Tasse. Ein Standbild endet dabei. Geöffnete Aufnahmen erscheinen
+immer so, wie sie gespeichert wurden, dort ändert sich nichts.
 
 *Neu in Version 0.9.0:*
 
@@ -914,6 +924,7 @@ Beim Tippen in einem Eingabefeld sind die Kürzel aus.
 | Kamera wird nicht gefunden | anderes Programm benutzt sie: dort schließen. Sie muss 256 × 384 Bilder liefern |
 | „seit … s kein Bild von der Kamera“ | Kabel prüfen, **Trennen** und **Verbinden** |
 | Metall wird viel zu kalt angezeigt | Emissionsgrad zu hoch oder Spiegelung, siehe [4.1](#41-emissionsgrad-ε) und [4.2](#42-spiegelnde-flächen) |
+| Statt einer Temperatur steht „–“ | Emissionsgrad zu klein oder reflektierte Temperatur zu hoch, siehe [4.3](#43-reflektierte-temperatur) |
 | Kleines Bauteil zu kalt | weniger als 3 × 3 Pixel groß: näher heran, siehe [4.4](#44-abstand-und-größe-des-objekts) |
 | Werte wandern nach dem Anstecken | Kamera einige Minuten warmlaufen lassen |
 | Heißer Fleck wandert mit der Kamera | Spiegelung |

@@ -17,9 +17,14 @@ impl Place {
     /// Reading without the calibration.
     pub(super) fn before_cal(&self, e: &EmissionSettings) -> f32 {
         let e = EmissionSettings { emissivity: self.eps.unwrap_or(e.emissivity), ..*e };
-        let sum: f64 = self.apparent.iter().map(|k| e.before_cal_c(*k) as f64).sum();
-        (sum / self.apparent.len().max(1) as f64) as f32
+        mean(self.apparent.iter().map(|k| e.before_cal_c(*k)))
     }
+}
+
+/// Mean of those that have a value.
+fn mean(v: impl Iterator<Item = f32>) -> f32 {
+    let (sum, n) = v.filter(|x| !x.is_nan()).fold((0.0f64, 0usize), |(s, n), x| (s + x as f64, n + 1));
+    if n == 0 { f32::NAN } else { (sum / n as f64) as f32 }
 }
 
 impl ThermoApp {
@@ -44,17 +49,17 @@ impl ThermoApp {
     }
 
     fn known_eps(&self, p: &Place, true_c: f32) -> Result<KnownEps, EpsError> {
-        let mean = |v: &mut dyn Iterator<Item = f32>| {
-            let (sum, n) = v.fold((0.0f64, 0usize), |(s, n), x| (s + x as f64, n + 1));
-            (sum / n.max(1) as f64) as f32
-        };
-        let app = mean(&mut p.apparent.iter().copied());
+        let app = mean(p.apparent.iter().copied());
         let mut r = self.emission.solve_emissivity(app, true_c)?;
         // the mean of corrected values is not exactly the corrected mean
         let mut aim = true_c;
         for _ in 0..if p.apparent.len() > 1 { 4 } else { 0 } {
             let s = EmissionSettings { emissivity: r.eps, ..self.emission };
-            aim += true_c - mean(&mut p.apparent.iter().map(|k| s.object_c(*k)));
+            let now = mean(p.apparent.iter().map(|k| s.object_c(*k)));
+            if now.is_nan() {
+                return Err(EpsError::NothingOwn);
+            }
+            aim += true_c - now;
             r = self.emission.solve_emissivity(app, aim)?;
         }
         Ok(r)

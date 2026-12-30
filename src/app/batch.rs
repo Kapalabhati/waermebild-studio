@@ -223,7 +223,7 @@ fn evaluate_file(path: &std::path::Path, plan: &Plan, luts: &mut LutCache, stop:
             *out |= alarm::violations(t).iter().any(Option::is_some);
         }
     }
-    if picture.n == 0 {
+    if r.frames == unreadable {
         return Some((began, Err(both(|| tr("kein Bild lesbar").into()))));
     }
     let [max, avg, min] = picture.values();

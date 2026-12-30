@@ -7,6 +7,8 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Minimum", "Minimum"),
     ("Mittelwert", "Average"),
     ("Rechteck", "Rectangle"),
+    ("⚠ {percent} % des Bildes haben keinen Wert: Dort kommt weniger Strahlung an, als die Spiegelung der Umgebung allein ergäbe. Emissionsgrad oder reflektierte Temperatur passen nicht.", "⚠ {percent} % of the picture has no value: less radiation arrives there than the reflection of the surroundings alone would give. The emissivity or the reflected temperature does not fit."),
+    ("unter {p}", "under {p}"),
     ("Kreis", "Circle"),
     ("Polygon", "Polygon"),
     ("Punkt", "Spot"),

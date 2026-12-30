@@ -184,7 +184,68 @@ impl Undo {
     }
 }
 
+/// The same place of the object after the picture was turned or mirrored.
+fn turned(s: &Shape, size: (usize, usize), from: Turn, to: Turn) -> Shape {
+    let t = |x: f32, y: f32| turn_point((x, y), size, from, to);
+    match *s {
+        Shape::Spot { x, y } => {
+            let (x, y) = t(x, y);
+            Shape::Spot { x, y }
+        }
+        Shape::Area { x0, y0, x1, y1 } => {
+            let (a, b) = (t(x0, y0), t(x1, y1));
+            Shape::Area { x0: a.0.min(b.0), y0: a.1.min(b.1), x1: a.0.max(b.0), y1: a.1.max(b.1) }
+        }
+        Shape::Line { x0, y0, x1, y1 } => {
+            let ((x0, y0), (x1, y1)) = (t(x0, y0), t(x1, y1));
+            Shape::Line { x0, y0, x1, y1 }
+        }
+        Shape::Circle { cx, cy, r } => {
+            let (cx, cy) = t(cx, cy);
+            Shape::Circle { cx, cy, r }
+        }
+        Shape::Poly { .. } => Shape::poly(&s.corners().iter().map(|p| t(p.0, p.1)).collect::<Vec<_>>()),
+        Shape::Delta { .. } => *s,
+    }
+}
+
 impl ThermoApp {
+    /// The live pictures come turned or mirrored from now on: every tool stays on its object, also
+    /// in the steps that can be undone. `size`: the picture as the camera delivers it.
+    pub(super) fn turn_tools(&mut self, size: (usize, usize)) {
+        let (from, to) = (self.tools_turn, self.turn());
+        if from == to {
+            return;
+        }
+        self.tools_turn = to;
+        // the still picture shows the old side
+        (self.frozen, self.still, self.drag) = (false, None, None);
+        for p in &mut self.poly_draft {
+            *p = turn_point(*p, size, from, to);
+        }
+        let u = &mut self.undo;
+        let steps = u.now.iter_mut().chain(&mut u.done).chain(&mut u.undone).flat_map(|s| &mut s.tools);
+        for t in steps.chain(&mut self.tools) {
+            t.shape = turned(&t.shape, size, from, to);
+        }
+        if self.undo.now.is_some() {
+            self.undo_turned();
+        }
+    }
+
+    /// Turning is no step to undo, but a change made just before it stays one.
+    fn undo_turned(&mut self) {
+        let mut key = self.undo.now.take();
+        if let Some(s) = &mut key {
+            let mine = std::mem::replace(&mut self.tools, s.tools.clone());
+            let e = std::mem::replace(&mut self.emission, s.emission);
+            let m = std::mem::replace(&mut self.material, s.material.clone());
+            s.key = self.snapshot().key;
+            (self.tools, self.emission, self.material) = (mine, e, m);
+        }
+        self.undo.now = key;
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut l = Lines::new();
         self.measurement_lines(&mut l);

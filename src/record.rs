@@ -802,6 +802,7 @@ pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> 
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
     let mut rows: Vec<Vec<f32>> = Vec::new();
+    let empty = |rows: &[Vec<f32>]| rows.iter().all(|r| r.iter().all(|v| v.is_nan()));
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -819,14 +820,25 @@ pub fn load_matrix_csv(path: &Path) -> Result<(usize, usize, Vec<f32>), String> 
             .map(|c| {
                 let c = c.trim().trim_matches('"');
                 let c = if comma_decimal { c.replace(',', ".") } else { c.to_string() };
-                c.parse::<f32>().ok().filter(|v| v.is_finite())
+                // an empty cell: this pixel had no value
+                if c.is_empty() { Some(f32::NAN) } else { c.parse::<f32>().ok().filter(|v| v.is_finite()) }
             })
             .collect();
         match vals {
-            Some(v) if !v.is_empty() => rows.push(v),
-            _ if rows.is_empty() => continue, // header lines
+            // empty cells alone are a table only in the width of the others
+            Some(v) if v.iter().any(|v| v.is_finite()) => {
+                if empty(&rows) {
+                    rows.retain(|r| r.len() == v.len());
+                }
+                rows.push(v)
+            }
+            Some(v) if v.len() > 1 => rows.push(v),
+            _ if empty(&rows) => rows.clear(), // header lines
             _ => return Err(trf!("Zeile {n} ist keine Zahlenreihe", n = rows.len() + 1)),
         }
+    }
+    if empty(&rows) {
+        rows.clear();
     }
     let h = rows.len();
     let w = rows.first().map(|r| r.len()).unwrap_or(0);
@@ -848,7 +860,11 @@ pub fn temps_to_raw(temps: &[f32], table: &[f32]) -> Vec<u16> {
     temps
         .iter()
         .map(|&t| {
-            let i = table.partition_point(|&v| v < t).min(table.len() - 1);
+            if t.is_nan() {
+                return 0; // no table has a temperature there
+            }
+            // the table begins with raw values that have no temperature
+            let i = table.partition_point(|&v| v.is_nan() || v < t).min(table.len() - 1);
             if i > 0 && (t - table[i - 1]).abs() < (table[i] - t).abs() {
                 (i - 1) as u16
             } else {
@@ -1965,6 +1981,14 @@ pub(super) mod tests {
         assert!(load(b"").is_err());
         assert!(load(b"1;2\n3\n").is_err());
         assert!(load(b"1;2\nNaN;inf\n").is_err());
+        // empty cells are pixels without a value, but not a line above the table
+        let (w, h, t) = load(b";;\nx;y\n;\n;1,5\n2,5;\n").unwrap();
+        assert_eq!((w, h), (2, 3));
+        assert_eq!(t.iter().map(|t| t.is_nan()).collect::<Vec<_>>(), [true, true, true, false, false, true]);
+        assert!(load(b";\n;\n").is_err());
+        let mut lut = vec![f32::NAN; 3];
+        lut.extend([1.0, 2.0, 3.0]);
+        assert_eq!(temps_to_raw(&[f32::NAN, 0.5, 2.4, 9.0], &lut), [0, 3, 4, 5]);
         assert!(load(&[0xFF; 100]).is_err());
     }
 

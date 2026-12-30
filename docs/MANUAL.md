@@ -204,6 +204,12 @@ This is the temperature of whatever is reflected in the surface. Indoors, the ro
 **How important this is:** An object is at 60 °C, surroundings of 40 °C are reflected in it, but 22 °C is set. With ε 0.95 the
 program shows 60.7 °C, with ε 0.30 already 88 °C.
 
+**“–” instead of a temperature** (*added after version 0.11.0*): If the reflected temperature is set too high or the emissivity
+too low, less radiation arrives at some spots than the reflection alone would give. No temperature fits then, and the program
+shows “–” instead of, for example, −272 °C as before. The same applies to results below −150 °C. Such spots raise no alarm, do
+not count towards max, average and min, and stay empty in the log and in the temperature table. In the image they have the
+lowest color. The **Emissivity** tab states their share of the image.
+
 ### 4.4 Distance and size of the object
 
 **The object must be large enough in the image.** A spot averages 3 × 3 pixels. If the component is smaller, the background mixes
@@ -337,7 +343,7 @@ Everything is in the **Image** tab. None of it changes saved raw data. The secti
 | **Isotherm** | off | colors everything above, below or between two temperatures in one color, or everything up to the **Dew point** |
 | **Smooth the image** | on | only smooths the display |
 | **Noise filter** | Light | averages over time; for fast processes choose *Off* |
-| **Rotation**, **Flip** | 0°, off | also on the left with ⟳ and ⇋ |
+| **Rotation**, **Flip** | 0°, off | also on the left with ⟳ and ⇋; the measurement tools turn along, see [6.1](#61-changing-and-deleting) |
 | **Unit** | °C | °C, °F or K |
 | **Max marker, Min marker, Center** | on | also on the left with ▲ ▼ ⊕ |
 
@@ -392,6 +398,10 @@ recordings and the CAN output continue with the live image. **Photo**, report an
 2. Dragging moves it, the white handles change its size.
 3. **Right-click**, **Del** or 🗑 in the list deletes it.
 4. **Ctrl+Z** undoes, **Ctrl+Y** redoes. This applies to tools and emissivity values.
+
+**Rotating and flipping** (*added after version 0.11.0*): When the live image is rotated or flipped, all tools stay on their
+object; a spot on the cup stays on the cup. A frozen image ends when you do this. Opened recordings always appear the way they
+were saved; nothing changes there.
 
 *New in version 0.9.0:*
 
@@ -907,6 +917,7 @@ The shortcuts are off while you type in an input field.
 | Camera is not found | another program is using it: close it there. The camera must deliver 256 × 384 images |
 | “no image from the camera for … s” | check the cable, **Disconnect** and **Connect** |
 | Metal is displayed far too cold | emissivity too high or reflection, see [4.1](#41-emissivity-ε) and [4.2](#42-reflective-surfaces) |
+| “–” is shown instead of a temperature | emissivity too low or reflected temperature too high, see [4.3](#43-reflected-temperature) |
 | Small component too cold | smaller than 3 × 3 pixels: move closer, see [4.4](#44-distance-and-size-of-the-object) |
 | Values drift after plugging in | let the camera warm up for a few minutes |
 | Hot patch moves with the camera | reflection |
