@@ -1,6 +1,6 @@
 # Wärmebild-Studio – Handbuch
 
-Version 0.11.0 · Stand Dezember 2026 · [English version](MANUAL.md)
+Version 0.12.0 · Stand Dezember 2026 · [English version](MANUAL.md)
 
 Wärmebild-Studio zeigt das Live-Bild einer USB-Wärmebildkamera (256 × 192 Pixel), misst Temperaturen an frei gesetzten
 Punkten, Linien und Bereichen, zeichnet Bilder, Videos, Rohdaten und Temperaturverläufe auf und wertet gespeicherte
@@ -204,7 +204,7 @@ zurückstellen.
 **Wie wichtig das ist:** Ein Objekt hat 60 °C, in ihm spiegelt sich eine Umgebung mit 40 °C, eingestellt sind aber 22 °C.
 Bei ε 0,95 zeigt das Programm 60,7 °C, bei ε 0,30 schon 88 °C.
 
-**„–“ statt einer Temperatur** (*nach Version 0.11.0 dazugekommen*): Ist die reflektierte Temperatur zu hoch oder der
+**„–“ statt einer Temperatur** (*ab Version 0.12.0*): Ist die reflektierte Temperatur zu hoch oder der
 Emissionsgrad zu klein eingestellt, kommt an manchen Stellen weniger Strahlung an, als die Spiegelung allein ergäbe. Dann passt
 keine Temperatur, und das Programm zeigt „–“ statt wie früher zum Beispiel −272 °C. Dasselbe gilt für Ergebnisse unter
 −150 °C. Solche Stellen lösen keinen Alarm aus, zählen bei Max, Mittel und Min nicht mit und bleiben im Protokoll und in
@@ -403,7 +403,7 @@ angehaltene Bild.
 3. **Rechtsklick**, **Entf** oder 🗑 in der Liste löscht es.
 4. **Strg+Z** macht rückgängig, **Strg+Y** stellt wieder her. Das gilt für Werkzeuge und Emissionswerte.
 
-**Drehen und Spiegeln** (*nach Version 0.11.0 dazugekommen*): Wird das Live-Bild gedreht oder gespiegelt, bleiben alle Werkzeuge
+**Drehen und Spiegeln** (*ab Version 0.12.0*): Wird das Live-Bild gedreht oder gespiegelt, bleiben alle Werkzeuge
 auf ihrem Objekt; ein Punkt auf der Tasse bleibt auf der Tasse. Ein Standbild endet dabei. Geöffnete Aufnahmen erscheinen
 immer so, wie sie gespeichert wurden, dort ändert sich nichts.
 

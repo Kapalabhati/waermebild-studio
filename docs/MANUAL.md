@@ -1,6 +1,6 @@
 # Wärmebild-Studio – User Manual
 
-Version 0.11.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
+Version 0.12.0 · As of December 2026 · [Deutsche Fassung](HANDBUCH.md)
 
 Wärmebild-Studio (German for “thermal image studio”) shows the live image of a USB thermal camera (256 × 192 pixels),
 measures temperatures at freely placed spots, lines and areas, records images, videos, raw data and temperature curves, and
@@ -204,7 +204,7 @@ This is the temperature of whatever is reflected in the surface. Indoors, the ro
 **How important this is:** An object is at 60 °C, surroundings of 40 °C are reflected in it, but 22 °C is set. With ε 0.95 the
 program shows 60.7 °C, with ε 0.30 already 88 °C.
 
-**“–” instead of a temperature** (*added after version 0.11.0*): If the reflected temperature is set too high or the emissivity
+**“–” instead of a temperature** (*since version 0.12.0*): If the reflected temperature is set too high or the emissivity
 too low, less radiation arrives at some spots than the reflection alone would give. No temperature fits then, and the program
 shows “–” instead of, for example, −272 °C as before. The same applies to results below −150 °C. Such spots raise no alarm, do
 not count towards max, average and min, and stay empty in the log and in the temperature table. In the image they have the
@@ -399,7 +399,7 @@ recordings and the CAN output continue with the live image. **Photo**, report an
 3. **Right-click**, **Del** or 🗑 in the list deletes it.
 4. **Ctrl+Z** undoes, **Ctrl+Y** redoes. This applies to tools and emissivity values.
 
-**Rotating and flipping** (*added after version 0.11.0*): When the live image is rotated or flipped, all tools stay on their
+**Rotating and flipping** (*since version 0.12.0*): When the live image is rotated or flipped, all tools stay on their
 object; a spot on the cup stays on the cup. A frozen image ends when you do this. Opened recordings always appear the way they
 were saved; nothing changes there.
 
